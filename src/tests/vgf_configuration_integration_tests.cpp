@@ -10,6 +10,7 @@
 #include "device_selection.hpp"
 #include "glsl_compiler.hpp"
 #include "resource_manager.hpp"
+#include "scenario_build_data.hpp"
 #include "scoped_dispatcher_hook.hpp"
 #include "vgf_bindings.hpp"
 #include "vgf_configuration.hpp"
@@ -130,15 +131,17 @@ TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData)
     const auto source = makeVgf(folder);
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
     auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
-    ResourceManager resources;
+    detail::ScenarioBuildData buildData;
     DispatchVgfData dispatch{VgfId{0}};
-    dispatch.shaderSubstitutions = {{resources.addShader(replacementShader()), "second"}};
+    dispatch.shaderSubstitutions = {{buildData.resources.addShader(replacementShader()), "second"}};
     VgfInfo info;
     info.src = source;
     // VGF settings override replacement metadata; the first matching target wins.
     info.pushConstantsSize = 8;
     info.specializationConstantMaps = {{{{5, {3}}}, "first"}, {{{5, {5}}}, "second"}, {{{5, {99}}}, "second"}};
-    workload::configureVgfExecutables(*execution, info, dispatch, resources);
+    dispatch.vgf = buildData.resources.addVgf(std::move(info));
+    buildData.commands.emplace_back(dispatch);
+    workload::configureVgfExecutables(*execution, prepareScenario(buildData, {}).vgfShaders.at(0));
     for (const auto executable : execution->workload().executables()) {
         EXPECT_EQ(execution->session().pushConstantSize(executable), 8u);
     }
@@ -363,13 +366,15 @@ TEST(VgfConfigurationIntegration, RoutesSelectedBinaryAndCachePolicyToGraphExecu
         VgfInfo info;
         info.src = source;
         info.pushConstantsSize = 4;
-        ResourceManager resources;
+        detail::ScenarioBuildData buildData;
         DispatchVgfData dispatch(VgfId{0});
         ExternalDataGraphBinary selected(RawDataId{0});
         selected.pipelineIdentifier = std::vector<uint8_t>{0x12, 0x34};
         selected.useApplicationStorage = applicationStorage;
         dispatch.dataGraphBinaries.emplace(2, std::move(selected));
-        workload::configureVgfExecutables(*execution, info, dispatch, resources);
+        dispatch.vgf = buildData.resources.addVgf(std::move(info));
+        buildData.commands.emplace_back(dispatch);
+        workload::configureVgfExecutables(*execution, prepareScenario(buildData, {}).vgfShaders.at(0));
         workload::bindVgfDataGraphBinaries(*execution, dispatch, data);
         dispatch.dataGraphBinaries.clear(); // WL copies the identifier; binary bytes remain mapped in data.
         EXPECT_THROW(execution->session().configure(), vk::SystemError);

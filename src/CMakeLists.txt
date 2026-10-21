@@ -34,6 +34,7 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     resource_manager.cpp
     scenario.cpp
     scenario_builder.cpp
+    scenario_preparation.cpp
     scenario_desc.cpp
     scenario_json_factory.cpp
     shader_loader.cpp
