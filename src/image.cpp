@@ -344,7 +344,7 @@ const std::vector<int64_t> &Image::shape() const { return _imageInfo.shape; }
 
 vk::ImageTiling Image::tiling() const { return _tiling; }
 
-void Image::addTransitionLayoutCommand(vk::raii::CommandBuffer &cmdBuf, vk::ImageLayout expectedLayout) {
+void Image::addTransitionLayoutCommand(vk::raii::CommandBuffer &cmdBuf, vk::ImageLayout expectedLayout) const {
     if (_targetLayout == expectedLayout) {
         return; // No transition needed
     }
@@ -379,7 +379,7 @@ void Image::addTransitionLayoutCommand(vk::raii::CommandBuffer &cmdBuf, vk::Imag
     _targetLayout = expectedLayout;
 }
 
-void Image::transitionLayout(const Context &ctx, vk::ImageLayout expectedLayout) {
+void Image::transitionLayout(const Context &ctx, vk::ImageLayout expectedLayout) const {
     const vk::CommandPoolCreateInfo cmdPoolCreateInfo({vk::CommandPoolCreateFlagBits::eResetCommandBuffer},
                                                       ctx.familyQueueIdx());
     auto cmdPool = ctx.device().createCommandPool(cmdPoolCreateInfo);
@@ -440,8 +440,6 @@ void Image::allocateMemory(const Context &ctx) {
         }
     }
 }
-
-void Image::resetLayout() { _targetLayout = vk::ImageLayout::eUndefined; }
 
 void Image::uploadData(const Context &ctx, const void *data, size_t size, uint32_t mipLevels) {
     // Complete mip chains only need buffer copies; partial chains use linear-filtered blits.

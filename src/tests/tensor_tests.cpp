@@ -30,12 +30,12 @@ detail::DeviceRequirements tensorRequirements() {
 }
 
 Tensor &prepareTensor(Context &ctx, DataManager &dm, TensorId id, const std::vector<int64_t> &shape, vk::Format format,
-                      uint64_t memoryOffset = 0) {
+                      uint64_t memoryOffset = 0, Tiling tiling = Tiling::Linear) {
     TensorInfo info;
     info.debugName = "test_tensor";
     info.shape = shape;
     info.format = format;
-    info.tiling = Tiling::Linear;
+    info.tiling = tiling;
     info.memoryOffset = memoryOffset;
     dm.createTensor(id, info);
     auto &tensor = dm.getTensorMut(id);
@@ -260,4 +260,19 @@ TEST(TensorInMemoryTransfer, UploadAndDownloadRespectImageSubresourceOffset) {
 
     const auto tensorData = tensor.download(ctx);
     EXPECT_EQ(tensorData.data, payload);
+}
+
+TEST(TensorInMemoryTransfer, OptimalTensorsRoundTripWithOffsetsAndScalarRankConversion) {
+    Context ctx{ScenarioOptions{}, tensorRequirements()};
+    DataManager data;
+    const std::vector<std::vector<int64_t>> shapes{{}, {2, 3, 4}, {1, 2, 3, 1}};
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        const auto &shape = shapes[i];
+        auto &tensor = prepareTensor(ctx, data, TensorId{i}, shape, vk::Format::eR8Uint, 4096, Tiling::Optimal);
+        const auto payload = sequence(shape.empty() ? 1 : bytesFor(vk::Format::eR8Uint, shape), 1);
+        tensor.upload(ctx, {payload.data(), payload.size(), shape, vk::Format::eR8Uint});
+        const auto result = tensor.download(ctx);
+        EXPECT_EQ(result.data, payload);
+        EXPECT_EQ(result.shape, shape);
+    }
 }

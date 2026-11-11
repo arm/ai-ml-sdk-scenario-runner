@@ -53,10 +53,9 @@ class Image {
     /// \brief Get image shape
     /// \return Vector containing the shape of image
     const std::vector<int64_t> &shape() const;
-    void addTransitionLayoutCommand(vk::raii::CommandBuffer &cmdBuf, vk::ImageLayout expectedLayout);
-    void transitionLayout(const Context &ctx, vk::ImageLayout expectedLayout);
+    void addTransitionLayoutCommand(vk::raii::CommandBuffer &cmdBuf, vk::ImageLayout expectedLayout) const;
+    void transitionLayout(const Context &ctx, vk::ImageLayout expectedLayout) const;
     void allocateMemory(const Context &ctx);
-    void resetLayout();
 
     /// \brief Upload packed image data (host -> device)
     /// Validates byte size, shape, mip count, and (when provided) format. Any configured
@@ -95,7 +94,7 @@ class Image {
     ImageInfo _imageInfo{};
     std::shared_ptr<ResourceMemoryManager> _memoryManager;
     std::vector<vk::raii::ImageView> _imageViewMips;
-    vk::ImageLayout _targetLayout{};
+    mutable vk::ImageLayout _targetLayout{};
     vk::ImageTiling _tiling{};
 };
 
