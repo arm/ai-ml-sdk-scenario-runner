@@ -242,7 +242,7 @@ void makeResourceInfos(const std::vector<TypedBinding> &bindings, const DataMana
             const auto *strides = stridesVec.empty() ? nullptr : stridesVec.data();
 
             tensorDescriptions.emplace_back(tensor.tiling(), tensor.dataType(), static_cast<uint32_t>(shape.size()),
-                                            shape.data(), strides, vk::TensorUsageFlagBitsARM::eDataGraph);
+                                            shape.data(), strides, tensor.usage());
             resourceInfos.emplace_back(static_cast<uint32_t>(binding.set), static_cast<uint32_t>(binding.id), 0,
                                        &tensorDescriptions.back());
             continue;
