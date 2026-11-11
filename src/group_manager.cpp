@@ -6,6 +6,7 @@
 #include "group_manager.hpp"
 #include "logging.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace mlsdk::scenariorunner {
@@ -47,6 +48,10 @@ void GroupManager::finalize() {
         auto manager = std::make_shared<ResourceMemoryManager>();
         if (resources.size() > 1) {
             manager->markShared();
+            if (std::any_of(resources.begin(), resources.end(),
+                            [](const auto &resource) { return std::holds_alternative<TensorId>(resource); })) {
+                manager->markTensorAliased();
+            }
         }
         _groupMemoryManagers.emplace(group, std::move(manager));
     }

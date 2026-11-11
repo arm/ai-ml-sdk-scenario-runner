@@ -4,8 +4,18 @@
 
 ## Unreleased
 
+### API Changes
+
+- `TensorInfo::tiling` now defaults to `Tiling::Unknown` for automatic tiling
+  selection. In Python, `TensorInfo.tiling` and the `ScenarioBuilder.add_tensor`
+  tiling argument now default to `None`. Set `Tiling::Linear` in C++,
+  `Tiling.Linear` in Python, or `"tiling": "LINEAR"` in scenario JSON to
+  retain the previous linear tensor behavior.
+
 ### Features
 
+- Support optimal tiling for image and tensor resources. Tiling is optimal by
+  default unless a buffer alias is present.
 - Added experimental submission of VGF MXFP/E8M0 graph constants through
   `VK_ARM_tensors2`, with values and scales retained in one constant payload.
 - Added schema validation for block-scaled tensor resources with separate value

@@ -18,11 +18,12 @@
 
 namespace mlsdk::scenariorunner {
 namespace {
-constexpr vk::TensorTilingARM convertTiling(const Tiling tiling) {
+constexpr vk::TensorTilingARM resolveTiling(const Tiling tiling) {
     switch (tiling) {
     case Tiling::Linear:
         return vk::TensorTilingARM::eLinear;
     case Tiling::Optimal:
+    case Tiling::Unknown:
         return vk::TensorTilingARM::eOptimal;
     default:
         throw std::runtime_error("Unknown tiling");
@@ -139,7 +140,7 @@ void copyTensor(const Context &ctx, vk::TensorARM source, vk::TensorARM destinat
 
 Tensor::Tensor(TensorInfo tensorInfo)
     : _debugName(std::move(tensorInfo.debugName)), _shape(std::move(tensorInfo.shape)), _dataType(tensorInfo.format),
-      _tiling(convertTiling(tensorInfo.tiling)), _memoryOffset(tensorInfo.memoryOffset),
+      _tiling(resolveTiling(tensorInfo.tiling)), _memoryOffset(tensorInfo.memoryOffset),
       _descriptorBufferCaptureReplay(tensorInfo.descriptorBufferCaptureReplay) {
     rejectUnsupportedMXFPFormats(_dataType);
 }
@@ -303,7 +304,7 @@ void Tensor::upload(const Context &ctx, const TensorDataView &data) const {
     }
 
     if (_tiling == vk::TensorTilingARM::eOptimal) {
-        Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType});
+        Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType, -1, false, Tiling::Linear});
         staging.setup(ctx);
         staging.allocateMemory(ctx);
         staging.uploadLinearData(ctx, data.data, data.size);
@@ -331,7 +332,7 @@ TensorData Tensor::download(const Context &ctx) const {
 
 std::vector<std::byte> Tensor::getTensorData(const Context &ctx) const {
     if (_tiling == vk::TensorTilingARM::eOptimal) {
-        Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType});
+        Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType, -1, false, Tiling::Linear});
         staging.setup(ctx);
         staging.allocateMemory(ctx);
         copyTensor(ctx, tensor(), staging.tensor(), static_cast<uint32_t>(_shape.size()));

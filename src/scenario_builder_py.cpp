@@ -239,7 +239,12 @@ void bindResourceInfo(py::module_ &m) {
         .def_readwrite("format", &TensorInfo::format)
         .def_readwrite("sparsity_dimension", &TensorInfo::sparsityDimension)
         .def_readwrite("descriptor_buffer_capture_replay", &TensorInfo::descriptorBufferCaptureReplay)
-        .def_readwrite("tiling", &TensorInfo::tiling)
+        .def_property(
+            "tiling",
+            [](const TensorInfo &info) -> std::optional<Tiling> {
+                return info.tiling == Tiling::Unknown ? std::nullopt : std::optional<Tiling>{info.tiling};
+            },
+            [](TensorInfo &info, std::optional<Tiling> tiling) { info.tiling = tiling.value_or(Tiling::Unknown); })
         .def_readwrite("memory_offset", &TensorInfo::memoryOffset);
 
     py::class_<SamplerSettings>(m, "SamplerSettings")
@@ -348,7 +353,7 @@ void bindResourceInfo(py::module_ &m) {
                                                    {"format", "Format"},
                                                    {"sparsity_dimension", "int"},
                                                    {"descriptor_buffer_capture_replay", "bool"},
-                                                   {"tiling", "Tiling"},
+                                                   {"tiling", "Tiling | None"},
                                                    {"memory_offset", "int"}});
     setAttributeAnnotations(m.attr("SamplerSettings"), {{"min_filter", "FilterMode"},
                                                         {"mag_filter", "FilterMode"},
@@ -719,14 +724,14 @@ void bindBuilder(py::module_ &m) {
             "add_tensor",
             [](ScenarioBuilder &builder, const std::vector<int64_t> &shape, vk::Format format,
                const std::string &debugName, int64_t sparsityDimension, bool descriptorBufferCaptureReplay,
-               Tiling tiling, uint64_t memoryOffset) {
+               std::optional<Tiling> tiling, uint64_t memoryOffset) {
                 return builder.addTensor(TensorInfo{
                     debugName,
                     shape,
                     format,
                     sparsityDimension,
                     descriptorBufferCaptureReplay,
-                    tiling,
+                    tiling.value_or(Tiling::Unknown),
                     memoryOffset,
 #ifdef VK_ARM_tensors2
                     std::nullopt,
@@ -735,7 +740,7 @@ void bindBuilder(py::module_ &m) {
             },
             "Register a tensor and return its ID.", py::arg("shape"), py::arg("format"), py::kw_only(),
             py::arg("debug_name") = "", py::arg("sparsity_dimension") = -1,
-            py::arg("descriptor_buffer_capture_replay") = false, py::arg("tiling") = Tiling::Linear,
+            py::arg("descriptor_buffer_capture_replay") = false, py::arg("tiling") = py::none(),
             py::arg("memory_offset") = 0)
         .def("add_shader", &ScenarioBuilder::addShader, "Register :class:`ShaderInfo` and return its ID.",
              py::arg("info"))

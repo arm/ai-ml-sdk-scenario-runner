@@ -44,7 +44,7 @@ std::optional<vk::ImageTiling> selectTiling(const Context &ctx, vk::Format forma
                                             const vk::FormatProperties &formatProperties,
                                             vk::FormatFeatureFlags required, uint32_t mipLevels,
                                             vk::ImageUsageFlags usageFlags) {
-    for (const auto tiling : {vk::ImageTiling::eLinear, vk::ImageTiling::eOptimal}) {
+    for (const auto tiling : {vk::ImageTiling::eOptimal, vk::ImageTiling::eLinear}) {
         const auto supported = tiling == vk::ImageTiling::eLinear ? formatProperties.linearTilingFeatures
                                                                   : formatProperties.optimalTilingFeatures;
         if ((supported & required) == required && mipLevels <= getFormatMaxMipLevels(ctx, format, tiling, usageFlags)) {
@@ -189,9 +189,10 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
 
     auto featProps = ctx.physicalDevice().getFormatProperties(_dataType);
 
-    if (_imageInfo.tiling.has_value()) {
-        // Set tiling based on JSON file if set and then validate
-        _tiling = convertTiling(_imageInfo.tiling.value());
+    const auto requestedTiling = _imageInfo.tiling.value_or(Tiling::Unknown);
+    if (requestedTiling != Tiling::Unknown) {
+        // Validate an explicit tiling request against the required format features.
+        _tiling = convertTiling(requestedTiling);
         const auto supportedFeatures =
             _tiling == vk::ImageTiling::eLinear ? featProps.linearTilingFeatures : featProps.optimalTilingFeatures;
         const auto *operation = generateMipmaps ? "initialize with mip generation" : "create image";
@@ -229,7 +230,7 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
         throw std::runtime_error("The mip level provided is not supported for " + _imageInfo.debugName);
     }
 
-    if (_memoryManager->isShared() && _tiling != vk::ImageTiling::eLinear) {
+    if (_memoryManager->isTensorAliased() && _tiling != vk::ImageTiling::eLinear) {
         usageFlags |= vk::ImageUsageFlagBits::eTensorAliasingARM;
     }
 

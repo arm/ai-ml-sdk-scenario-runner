@@ -85,6 +85,7 @@ class ScenarioImpl final : public Scenario {
                         const ExternalDataGraphBinary *binaryData, uint32_t &nQueries);
     void initializeResourceData();
     void setupVgfResources();
+    std::optional<Tiling> resolveAliasedTiling(MemoryResourceId resource) const;
     void setupResources();
     void createRuntimeResources();
     void createRuntimeBarriers();
@@ -186,29 +187,16 @@ void validateVgfBinaryDispatch(const VgfView &vgfView, const DispatchVgfData &di
 
 class Creator final : public IResourceCreator {
   public:
-    Creator(ResourceManager &resources, DataManager &dataManager) : _resources{resources}, _dataManager{dataManager} {}
+    explicit Creator(ResourceManager &resources) : _resources{resources} {}
 
-    BufferId createBuffer(BufferInfo &&info) override {
-        const auto id = _resources.addBuffer(std::move(info));
-        _dataManager.createBuffer(id, _resources.get(id));
-        return id;
-    }
+    BufferId createBuffer(BufferInfo &&info) override { return _resources.addBuffer(std::move(info)); }
 
-    TensorId createTensor(TensorInfo &&info) override {
-        const auto id = _resources.addTensor(std::move(info));
-        _dataManager.createTensor(id, _resources.get(id));
-        return id;
-    }
+    TensorId createTensor(TensorInfo &&info) override { return _resources.addTensor(std::move(info)); }
 
-    ImageId createImage(ImageInfo &&info) override {
-        const auto id = _resources.addImage(std::move(info));
-        _dataManager.createImage(id, _resources.get(id));
-        return id;
-    }
+    ImageId createImage(ImageInfo &&info) override { return _resources.addImage(std::move(info)); }
 
   private:
     ResourceManager &_resources;
-    DataManager &_dataManager;
 };
 
 template <typename Key>
@@ -421,17 +409,21 @@ void ScenarioImpl::createRuntimeResources() {
         _dataManager.createBuffer(id, info);
     }
     for (const auto &[id, info] : _resources.images()) {
-        _dataManager.createImage(id, info);
+        auto resolved = info;
+        if (const auto tiling = resolveAliasedTiling(id)) {
+            resolved.tiling = tiling;
+        }
+        _dataManager.createImage(id, std::move(resolved));
     }
     for (const auto &[id, info] : _resources.tensors()) {
-        _dataManager.createTensor(id, info);
+        auto resolved = info;
+        if (const auto tiling = resolveAliasedTiling(id)) {
+            resolved.tiling = *tiling;
+        }
+        _dataManager.createTensor(id, std::move(resolved));
     }
     for (const auto &[id, info] : _resources.rawData()) {
         _dataManager.createRawData(id, info);
-    }
-    for (const auto &[id, info] : _resources.vgfs()) {
-        PerfCounterGuard guard(_perfCounters, "Parse VGF: " + info.debugName, "Scenario Setup");
-        _dataManager.createVgfView(id, info);
     }
 }
 
@@ -500,7 +492,12 @@ void ScenarioImpl::initializeResourceData() {
 }
 
 void ScenarioImpl::setupVgfResources() {
-    Creator vgfResourceCreator{_resources, _dataManager};
+    for (const auto &[id, info] : _resources.vgfs()) {
+        PerfCounterGuard guard(_perfCounters, "Parse VGF: " + info.debugName, "Scenario Setup");
+        _dataManager.createVgfView(id, info);
+    }
+
+    Creator vgfResourceCreator{_resources};
     // Per VGF, map VGF alias group IDs to runtime memory group IDs.
     std::unordered_map<VgfId, std::unordered_map<uint32_t, MemoryGroupId>> vgfMemoryGroupIds;
 
@@ -539,11 +536,49 @@ void ScenarioImpl::setupVgfResources() {
     }
 }
 
-void ScenarioImpl::setupResources() {
-    createRuntimeResources();
+std::optional<Tiling> ScenarioImpl::resolveAliasedTiling(MemoryResourceId resource) const {
+    const auto group = _groupManager.getGroupForResource(resource);
+    if (!group) {
+        return std::nullopt;
+    }
+    const auto peers = _groupManager.getResourcesInGroup(*group);
+    const bool aliasesBuffer = std::any_of(peers.begin(), peers.end(),
+                                           [](const auto &peer) { return std::holds_alternative<BufferId>(peer); });
+    std::optional<Tiling> resolved;
+    if (aliasesBuffer) {
+        resolved = Tiling::Linear;
+    }
+    for (const auto &peer : peers) {
+        const auto requested =
+            std::visit(Overloaded{
+                           [&](ImageId id) { return _resources.get(id).tiling.value_or(Tiling::Unknown); },
+                           [&](TensorId id) { return _resources.get(id).tiling; },
+                           [](BufferId) { return Tiling::Unknown; },
+                       },
+                       peer);
+        if (requested == Tiling::Unknown) {
+            continue;
+        }
+        if (aliasesBuffer && requested != Tiling::Linear) {
+            const auto debugName = std::visit([&](auto id) { return _resources.get(id).debugName; }, peer);
+            throw std::runtime_error(
+                "Resource '" + debugName + "' in memory group " + std::to_string(group->value()) +
+                " aliases a buffer and requires Linear tiling; explicit non-Linear tiling is unsupported.");
+        }
+        if (resolved && *resolved != requested) {
+            throw std::runtime_error("Aliased resources must have identical tiling. "
+                                     "Conflicting explicit tiling requests in memory group " +
+                                     std::to_string(group->value()) + ".");
+        }
+        resolved = requested;
+    }
+    return resolved;
+}
 
+void ScenarioImpl::setupResources() {
     setupVgfResources();
     _groupManager.finalize();
+    createRuntimeResources();
 
     // Setup aliasing resources, foundation before accessing tensors
     for (const auto &entry : _resources.buffers()) {

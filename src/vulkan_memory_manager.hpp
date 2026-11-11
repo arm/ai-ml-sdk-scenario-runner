@@ -21,6 +21,10 @@ class ResourceMemoryManager {
 
     void markShared() { _isShared = true; }
 
+    bool isTensorAliased() const { return _isTensorAliased; }
+
+    void markTensorAliased() { _isTensorAliased = true; }
+
     bool hasImageMetadata() const { return _hasImageMetadata; }
 
     void allocateDeviceMemory(const Context &ctx, vk::MemoryPropertyFlags flags) {
@@ -210,6 +214,7 @@ class ResourceMemoryManager {
     vk::raii::DeviceMemory _deviceMemory{nullptr};
     bool _initalized{false};
     bool _isShared{false};
+    bool _isTensorAliased{false};
     bool _hasImageMetadata{false};
     vk::raii::Buffer _stagingBuffer{nullptr};
     vk::raii::DeviceMemory _stagingBufferDeviceMemory{nullptr};
