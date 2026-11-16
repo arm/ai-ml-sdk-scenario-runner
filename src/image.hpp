@@ -56,6 +56,7 @@ class Image {
     void addTransitionLayoutCommand(vk::raii::CommandBuffer &cmdBuf, vk::ImageLayout expectedLayout) const;
     void transitionLayout(const Context &ctx, vk::ImageLayout expectedLayout) const;
     void allocateMemory(const Context &ctx);
+    void setTrackedLayout(vk::ImageLayout layout) const;
 
     /// \brief Upload packed image data (host -> device)
     /// Validates byte size, shape, mip count, and (when provided) format. Any configured
@@ -72,6 +73,9 @@ class Image {
     bool isSampled() const;
 
     vk::ImageLayout getImageLayout() const;
+
+    // An image dispatch uses General after transitioning from the tensor alias.
+    vk::ImageLayout getDispatchLayout() const;
 
     vk::ImageTiling tiling() const;
 

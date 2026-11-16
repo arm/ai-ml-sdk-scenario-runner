@@ -10,11 +10,11 @@ ML SDK Scenario Runner
    :maxdepth: 1
    :caption: Table of contents
 
-   architecture.rst
    cloning.rst
    build.rst
+   Usage <usage.rst>
+   architecture.rst
    json.rst
-   usage.rst
    api.rst
    python_api.rst
    limitations.rst

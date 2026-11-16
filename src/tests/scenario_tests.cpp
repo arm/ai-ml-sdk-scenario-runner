@@ -9,17 +9,23 @@
 #include "scenario_runner/scenario_options.hpp"
 #include "scenario_runner/types.hpp"
 
+#include "device_selection.hpp"
 #include "glsl_compiler.hpp"
+#include "image.hpp"
+#include "scenario_build_data.hpp"
 #include "scenario_desc.hpp"
 
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -331,6 +337,272 @@ TEST(Scenario, ExecutesChainedComputeCommandsWithDifferentInputsAcrossRuns) {
     api->run();
     EXPECT_EQ(api->download(outputId).data, asBytes(std::vector<uint32_t>{12, 22, 32, 42}));
 }
+
+TEST(ScenarioAliasTiling, BufferOnlyGroupsDoNotConstrainOptimalTensorAliases) {
+    ResourceManager resources;
+    TensorInfo tensor{};
+    tensor.tiling = Tiling::Optimal;
+    const auto tensor0 = resources.addTensor(tensor);
+    const auto tensor1 = resources.addTensor(tensor);
+    const auto buffer0 = resources.addBuffer(BufferInfo{});
+    const auto buffer1 = resources.addBuffer(BufferInfo{});
+    const auto buffer2 = resources.addBuffer(BufferInfo{});
+    GroupResources groups{{MemoryGroupId{0}, {tensor0, tensor1}},
+                          {MemoryGroupId{1}, {}},
+                          {MemoryGroupId{2}, {buffer2}},
+                          {MemoryGroupId{3}, {buffer0, buffer1}}};
+    EXPECT_NO_THROW(detail::validateAliasedResourceTiling(groups, resources,
+                                                          [](const MemoryResourceId &) { return Tiling::Optimal; }));
+}
+
+TEST(ScenarioAliasTiling, AliasTilingRejectsMixedImagesAndTensors) {
+    ResourceManager resources;
+    TensorInfo tensor{};
+    tensor.tiling = Tiling::Optimal;
+    const auto tensor0 = resources.addTensor(tensor);
+    tensor.tiling = Tiling::Linear;
+    const auto tensor1 = resources.addTensor(tensor);
+    ImageInfo image{};
+    const auto defaultImage = resources.addImage(image);
+    image.tiling = Tiling::Optimal;
+    const auto optimalImage = resources.addImage(image);
+    const auto buffer = resources.addBuffer(BufferInfo{});
+    const auto check = [&](std::vector<MemoryResourceId> members) {
+        detail::validateAliasedResourceTiling(
+            {{MemoryGroupId{0}, std::move(members)}}, resources, [&](const MemoryResourceId &id) {
+                return id == MemoryResourceId{optimalImage} || id == MemoryResourceId{tensor0} ? Tiling::Optimal
+                                                                                               : Tiling::Linear;
+            });
+    };
+    EXPECT_THROW(check({tensor0, tensor1}), std::runtime_error);
+    EXPECT_THROW(check({tensor0, defaultImage}), std::runtime_error);
+    EXPECT_THROW(check({optimalImage, defaultImage}), std::runtime_error);
+    EXPECT_NO_THROW(check({tensor1, defaultImage}));
+    EXPECT_NO_THROW(check({tensor0, optimalImage, buffer}));
+    EXPECT_NO_THROW(check({defaultImage}));
+}
+
+TEST(ScenarioAliasTiling, AliasTilingUsesSelectedImageTilingAndReportsConflict) {
+    ResourceManager resources;
+    TensorInfo tensor{};
+    tensor.debugName = "optimal_tensor";
+    tensor.tiling = Tiling::Optimal;
+    const auto tensorId = resources.addTensor(tensor);
+    ImageInfo image{};
+    image.debugName = "automatic_image";
+    const auto imageId = resources.addImage(image);
+    for (const bool imageFirst : {false, true}) {
+        const GroupResources groups{{MemoryGroupId{42}, imageFirst ? std::vector<MemoryResourceId>{imageId, tensorId}
+                                                                   : std::vector<MemoryResourceId>{tensorId, imageId}}};
+        EXPECT_NO_THROW(detail::validateAliasedResourceTiling(
+            groups, resources, [](const MemoryResourceId &) { return Tiling::Optimal; }));
+        try {
+            detail::validateAliasedResourceTiling(groups, resources, [](const MemoryResourceId &id) {
+                return std::holds_alternative<ImageId>(id) ? Tiling::Linear : Tiling::Optimal;
+            });
+            FAIL() << "Expected conflicting selected tiling to fail";
+        } catch (const std::runtime_error &error) {
+            const std::string message = error.what();
+            for (const auto *detail : {"group 42", "optimal_tensor", "automatic_image", "Linear", "Optimal"}) {
+                EXPECT_NE(message.find(detail), std::string::npos) << message;
+            }
+        }
+    }
+}
+
+enum class ReplayAliasing { None, Implicit, Explicit };
+
+namespace {
+bool tensorEmulationRequested() {
+    // The SDK's test harness enables the tensor layer through VK_INSTANCE_LAYERS.
+#ifdef _MSC_VER
+    char *value = nullptr;
+    if (::_dupenv_s(&value, nullptr, "VK_INSTANCE_LAYERS") != 0) {
+        return false;
+    }
+    const std::unique_ptr<char, decltype(&std::free)> ownedValue(value, &std::free);
+    const auto *layers = ownedValue.get();
+#else
+    const auto *layers = std::getenv("VK_INSTANCE_LAYERS");
+#endif
+    return layers && std::string_view(layers).find("VK_LAYER_ML_Tensor_Emulation") != std::string_view::npos;
+}
+
+bool supportsSampledReplay(vk::Format format, bool aliased) {
+    detail::DeviceRequirements requirements;
+    if (aliased) {
+        requirements.capabilities = detail::DeviceCapability::Tensors;
+    }
+    Context context{ScenarioOptions{}, requirements};
+    const auto &device = context.physicalDevice();
+    const auto tiling = aliased ? vk::ImageTiling::eOptimal : vk::ImageTiling::eLinear;
+    const bool emulatedAlias = aliased && tensorEmulationRequested();
+    auto usage =
+        vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+
+    if (aliased && !emulatedAlias) {
+        usage |= vk::ImageUsageFlagBits::eTensorAliasingARM;
+        const auto formats = device.getFormatProperties2<vk::FormatProperties2, vk::TensorFormatPropertiesARM>(format);
+        if (!(formats.get<vk::TensorFormatPropertiesARM>().optimalTilingTensorFeatures &
+              vk::FormatFeatureFlagBits2::eTensorImageAliasingARM)) {
+            return false;
+        }
+    }
+
+    try {
+        (void)device.getImageFormatProperties(format, vk::ImageType::e2D, tiling, usage,
+                                              aliased && !emulatedAlias ? vk::ImageCreateFlagBits::eAlias
+                                                                        : vk::ImageCreateFlags{});
+        // Scenario Runner validates optimal tiling during setup. The tensor layer
+        // then creates a linear image with the alias flag and without tensor-aliasing usage.
+        if (emulatedAlias) {
+            (void)device.getImageFormatProperties(format, vk::ImageType::e2D, vk::ImageTiling::eLinear, usage,
+                                                  vk::ImageCreateFlagBits::eAlias);
+        }
+    } catch (const vk::FormatNotSupportedError &) {
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+class RepeatedImageScenario : public testing::TestWithParam<std::tuple<std::optional<Tiling>, ReplayAliasing>> {};
+
+TEST_P(RepeatedImageScenario, PreservesSampledImageLayoutsAndContents) {
+    constexpr auto format = vk::Format::eR32Sfloat;
+    const auto &[requestedTiling, aliasing] = GetParam();
+    const bool aliased = aliasing != ReplayAliasing::None;
+    if ((requestedTiling == Tiling::Linear || aliased) && !supportsSampledReplay(format, aliased)) {
+        GTEST_SKIP() << (aliased ? "Optimal R32_SFLOAT tensor/image aliasing unavailable"
+                                 : "Linear sampled R32_SFLOAT image transfers unavailable");
+    }
+
+    const std::string shaderSource = R"(
+        #version 450
+        layout(local_size_x = 1, local_size_y = 1) in;
+        layout(set = 0, binding = 0) uniform sampler2D inputImage;
+        layout(set = 0, binding = 1) buffer Output { float values[]; } outputBuffer;
+        void main() {
+            ivec2 coordinate = ivec2(gl_GlobalInvocationID.xy);
+            outputBuffer.values[coordinate.y * 4 + coordinate.x] = texelFetch(inputImage, coordinate, 0).r;
+        }
+    )";
+    auto spirv = GlslCompiler::get().compile(shaderSource, ShaderStage::Compute);
+    ASSERT_TRUE(spirv.first.empty()) << spirv.first;
+    auto builder = createScenarioBuilder();
+    ShaderInfo shader{};
+    shader.debugName = "sample image";
+    shader.entry = "main";
+    shader.src = std::make_shared<const std::vector<uint32_t>>(std::move(spirv.second));
+    shader.shaderType = ShaderType::SPIR_V;
+    shader.stage = ShaderStage::Compute;
+    const auto shaderId = builder->addShader(shader);
+    ImageInfo info{};
+    info.debugName = "sampled image";
+    info.shape = {1, 4, 4, 1};
+    info.format = format;
+    info.targetFormat = info.format;
+    info.isInput = true;
+    info.isSampled = true;
+    info.mips = aliased || requestedTiling == Tiling::Linear ? 1u : 2u;
+    info.tiling = requestedTiling;
+    const auto image = builder->addImage(info);
+    const auto output = builder->addBuffer(BufferInfo{"output", 16 * sizeof(float), 0});
+    if (aliased) {
+        // The tensor puts the sampled image on the optimal-alias path. The
+        // shader accesses the shared allocation through the image only.
+        const auto images = builder->createMemoryGroup();
+        builder->addResourceToMemoryGroup(images, image);
+        TensorInfo tensor{};
+        tensor.debugName = "optimal tensor alias";
+        tensor.shape = info.shape;
+        tensor.format = info.format;
+        tensor.tiling = Tiling::Optimal;
+        builder->addResourceToMemoryGroup(images, builder->addTensor(tensor));
+    }
+    DispatchComputeData dispatch{shaderId};
+    dispatch.debugName = "sample image";
+    dispatch.bindings = {{0, 0, image, std::nullopt, vk::DescriptorType::eCombinedImageSampler},
+                         {0, 1, output, std::nullopt, vk::DescriptorType::eStorageBuffer}};
+    dispatch.computeDispatch = {4, 4, 1, dispatch.debugName};
+    builder->addDispatchCompute(std::move(dispatch));
+    if (aliasing == ReplayAliasing::Explicit) {
+        // End each iteration in the tensor-aliasing layout so the next sampling
+        // dispatch must transition the image back to General.
+        ImageBarrierInfo barrier;
+        barrier.debugName = "leave image ready for tensor access";
+        barrier.image = image;
+        barrier.srcAccess = MemoryAccess::ComputeShaderRead;
+        barrier.dstAccess = MemoryAccess::MemoryRead;
+        barrier.oldLayout = ImageLayout::General;
+        barrier.newLayout = ImageLayout::TensorAliasing;
+        PipelineBarrierData command;
+        command.imageBarriers.push_back(builder->addImageBarrier(barrier));
+        builder->addPipelineBarrier(std::move(command));
+    }
+    auto api = builder->build(ScenarioOptions{});
+
+    const auto &runtimeImage = detail::getScenarioImage(*api, image);
+    if (requestedTiling) {
+        EXPECT_EQ(runtimeImage.tiling(),
+                  *requestedTiling == Tiling::Optimal ? vk::ImageTiling::eOptimal : vk::ImageTiling::eLinear);
+    }
+    const auto entryLayout = runtimeImage.getImageLayout();
+    ASSERT_NE(entryLayout, vk::ImageLayout::eUndefined);
+    if (aliased) {
+        // The prepared workload expects General even when the previous run
+        // ended with a transition to TensorAliasing.
+        ASSERT_EQ(entryLayout, vk::ImageLayout::eGeneral);
+        const auto finalLayout =
+            aliasing == ReplayAliasing::Explicit ? vk::ImageLayout::eTensorAliasingARM : entryLayout;
+        std::vector<float> pixels(16);
+        std::iota(pixels.begin(), pixels.end(), 1.0f);
+        const auto payload = asBytes(pixels);
+        const auto sentinel = asBytes(std::vector<float>(pixels.size(), -1.0f));
+        api->upload(image, {payload.data(), payload.size(), info.shape, info.format});
+        for (const int repeats : {1, 1, 2}) {
+            // Require each call to produce fresh output without touching the input image.
+            api->upload(output, {sentinel.data(), sentinel.size()});
+            api->run(repeats, false);
+            EXPECT_EQ(runtimeImage.getImageLayout(), finalLayout);
+            EXPECT_EQ(api->download(output).data, payload);
+        }
+        // Image readback performs its own layout transitions. Defer it until
+        // replay is complete so only scenario commands transition the input.
+        EXPECT_EQ(api->download(image).data, payload);
+        return;
+    }
+    EXPECT_NO_THROW({
+        // Unaliased images cover reuploads and layout preservation across
+        // dry runs and real dispatches.
+        api->run(2, true);
+        EXPECT_EQ(runtimeImage.getImageLayout(), entryLayout);
+        for (const float value : {1.0f, 2.0f}) {
+            const auto payload = asBytes(std::vector<float>(16, value));
+            api->upload(image, {payload.data(), payload.size(), info.shape, info.format});
+            api->run(2, false);
+            EXPECT_EQ(runtimeImage.getImageLayout(), entryLayout);
+            EXPECT_EQ(api->download(output).data, payload);
+            EXPECT_EQ(api->download(image).data, payload);
+            api->run();
+            EXPECT_EQ(runtimeImage.getImageLayout(), entryLayout);
+            EXPECT_EQ(api->download(output).data, payload);
+            api->run(2, true);
+            EXPECT_EQ(runtimeImage.getImageLayout(), entryLayout);
+            api->run();
+            EXPECT_EQ(runtimeImage.getImageLayout(), entryLayout);
+            EXPECT_EQ(api->download(output).data, payload);
+        }
+    });
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    OptimalAndAutomatic, RepeatedImageScenario,
+    testing::Values(std::make_tuple(std::optional<Tiling>{Tiling::Optimal}, ReplayAliasing::None),
+                    std::make_tuple(std::optional<Tiling>{Tiling::Linear}, ReplayAliasing::None),
+                    std::make_tuple(std::optional<Tiling>{}, ReplayAliasing::None),
+                    std::make_tuple(std::optional<Tiling>{Tiling::Optimal}, ReplayAliasing::Implicit),
+                    std::make_tuple(std::optional<Tiling>{Tiling::Optimal}, ReplayAliasing::Explicit)));
 
 TEST(Scenario, RejectsUnknownTypedIds) {
     auto api = makeScenarioFromJson(scenarioJson);

@@ -25,6 +25,16 @@
 
 using namespace mlsdk::scenariorunner;
 
+TEST(ImageLayout, DispatchMetadataUsesGeneralForTensorAlias) {
+    Image image;
+    image.setTrackedLayout(vk::ImageLayout::eTensorAliasingARM);
+    EXPECT_EQ(image.getDispatchLayout(), vk::ImageLayout::eGeneral);
+    EXPECT_EQ(image.getImageLayout(), vk::ImageLayout::eTensorAliasingARM);
+
+    image.setTrackedLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+    EXPECT_EQ(image.getDispatchLayout(), vk::ImageLayout::eShaderReadOnlyOptimal);
+}
+
 namespace {
 size_t packedImageDataSize(const std::vector<int64_t> &shape, vk::Format format, uint32_t mipLevels = 1) {
     auto width = static_cast<size_t>(shape[1]);

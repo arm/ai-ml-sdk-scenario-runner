@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -68,6 +69,7 @@ class ScenarioImpl final : public Scenario {
     TensorData download(TensorId id) const override;
 
   private:
+    friend const Image &detail::getScenarioImage(const Scenario &scenario, ImageId id);
     friend std::unique_ptr<Scenario> detail::createScenario(const ScenarioOptions &options,
                                                             detail::ScenarioBuildData buildData);
 
@@ -277,6 +279,37 @@ std::pair<const char *, size_t> getPushConstantData(const std::optional<RawDataI
 }
 
 } // namespace
+
+void detail::validateAliasedResourceTiling(const GroupResources &groups, const ResourceManager &resources,
+                                           const std::function<Tiling(const MemoryResourceId &)> &selectedTiling) {
+    for (const auto &[group, members] : groups) {
+        std::optional<Tiling> groupTiling;
+        std::string firstResource;
+        for (const auto &member : members) {
+            std::string resource;
+            if (const auto *tensor = std::get_if<TensorId>(&member)) {
+                resource =
+                    "tensor '" + resources.get(*tensor).debugName + "' (" + std::to_string(tensor->value()) + ")";
+            } else if (const auto *image = std::get_if<ImageId>(&member)) {
+                resource = "image '" + resources.get(*image).debugName + "' (" + std::to_string(image->value()) + ")";
+            } else {
+                // Buffers have no tiling and impose no constraint at this stage.
+                continue;
+            }
+            const Tiling effectiveTiling = selectedTiling(member);
+            if (groupTiling && *groupTiling != effectiveTiling) {
+                std::ostringstream message;
+                message << "Aliased resources must have identical tiling: group " << std::to_string(group.value())
+                        << ", " << firstResource << " uses " << (*groupTiling == Tiling::Linear ? "Linear" : "Optimal")
+                        << ", but " << resource << " uses "
+                        << (effectiveTiling == Tiling::Linear ? "Linear" : "Optimal") << ".";
+                throw std::runtime_error(message.str());
+            }
+            groupTiling = effectiveTiling;
+            firstResource = resource;
+        }
+    }
+}
 
 std::unique_ptr<Scenario> detail::createScenario(const ScenarioOptions &options, ScenarioBuildData buildData) {
     return std::unique_ptr<Scenario>{new ScenarioImpl(options, std::move(buildData))};
@@ -602,30 +635,15 @@ void ScenarioImpl::setupResources() {
         _dataManager.getTensorMut(id).setup(_ctx, _groupManager.getMemoryManager(id));
     }
 
-    // Validation pass: ensure all resources in a group have the same tiling type
-    for ([[maybe_unused]] const auto &[_, resources] : _groupManager.getGroups()) {
-        bool allLinear = true;
-        bool allOptimal = true;
-        for (const auto &resource : resources) {
-            if (const auto *tensor = std::get_if<TensorId>(&resource)) {
-                if (_dataManager.getTensor(*tensor).tiling() == vk::TensorTilingARM::eLinear) {
-                    allOptimal = false;
-                } else {
-                    allLinear = false;
-                }
-            } else if (const auto *image = std::get_if<ImageId>(&resource)) {
-                if (_dataManager.getImage(*image).tiling() == vk::ImageTiling::eLinear) {
-                    allOptimal = false;
-                } else {
-                    allLinear = false;
-                }
-            }
+    detail::validateAliasedResourceTiling(_groupManager.getGroups(), _resources, [&](const MemoryResourceId &id) {
+        if (const auto *image = std::get_if<ImageId>(&id)) {
+            return _dataManager.getImage(*image).tiling() == vk::ImageTiling::eLinear ? Tiling::Linear
+                                                                                      : Tiling::Optimal;
         }
-
-        if (!allLinear && !allOptimal) {
-            throw std::runtime_error("Aliased resources must have identical tiling.");
-        }
-    }
+        return _dataManager.getTensor(std::get<TensorId>(id)).tiling() == vk::TensorTilingARM::eLinear
+                   ? Tiling::Linear
+                   : Tiling::Optimal;
+    });
 
     createRuntimeBarriers();
 
@@ -696,7 +714,20 @@ void ScenarioImpl::setupRuntimeCommands() {
     uint32_t nQueries = 0;
     const auto setupCommand = Overloaded{
         [&](const DispatchComputeData &data) { createComputePipeline(data, nQueries); },
-        [&](const PipelineBarrierData &data) { _compute.registerPipelineBarrier(data, _dataManager); },
+        [&](const PipelineBarrierData &data) {
+            std::vector<std::pair<const Image *, vk::ImageLayout>> imageLayouts;
+            for (const auto id : data.imageBarriers) {
+                const auto imageId = _resources.get(id).image;
+                const auto &image = _dataManager.getImage(imageId);
+                const auto &barrier = _dataManager.getImageBarrier(id).imageBarrier();
+                // Shared images have one mip and one array layer.
+                if (_groupManager.isAliased(imageId) && image.tiling() == vk::ImageTiling::eOptimal &&
+                    barrier.oldLayout != barrier.newLayout) {
+                    imageLayouts.emplace_back(&image, barrier.newLayout);
+                }
+            }
+            _compute.registerPipelineBarrier(data, _dataManager, std::move(imageLayouts));
+        },
         [&](const DispatchVgfData &data) { createVgfPipeline(data, nQueries); },
         [&](const DispatchDataGraphBinaryData &data) { createDataGraphBinaryPipeline(data, nQueries); },
         [&](const DispatchDataGraphData &data) { createDataGraphPipeline(data, nQueries); },
@@ -1133,6 +1164,10 @@ void ScenarioImpl::saveResults(bool dryRun) {
     if (!_opts.sessionRAMsDumpDir.empty()) {
         _compute.sessionRAMsDump(_opts.sessionRAMsDumpDir);
     }
+}
+
+const Image &detail::getScenarioImage(const Scenario &scenario, ImageId id) {
+    return dynamic_cast<const ScenarioImpl &>(scenario)._dataManager.getImage(id);
 }
 
 } // namespace mlsdk::scenariorunner

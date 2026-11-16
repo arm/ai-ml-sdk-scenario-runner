@@ -4,6 +4,14 @@ Usage
 .. include:: ../generated/README.md
     :parser: myst_parser.sphinx_
     :start-after: ## Usage
+    :end-before: ## Install from source with pip
+
+.. include:: install_from_source.inc
+    :parser: rst
+
+.. include:: ../generated/README.md
+    :parser: myst_parser.sphinx_
+    :start-after: targets through CMake.
     :end-before: ## Known Limitations
 
 .. literalinclude:: ../generated/scenario_runner_help.txt

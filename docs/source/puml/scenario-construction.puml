@@ -11,7 +11,7 @@ actor "Caller" as app
 participant "JSON factory" as factory
 participant "Builder" as builder
 participant "Scenario" as scenario
-alt JSON description
+alt JSON description (CLI or API)
   app -> factory : make(...)
   factory -> builder : resources, then\ncommands
   factory -> builder : build(options)
@@ -22,6 +22,7 @@ end
 builder -> scenario : consume definition
 scenario -> scenario : create context/resources\ninitialize inputs\nprepare pipelines/commands
 scenario --> app : ready Scenario
+loop Successful caller-driven reuse
 opt Replace inputs
   app -> scenario : upload(id, data)
 end
@@ -31,5 +32,6 @@ scenario --> app : return
 opt Retrieve outputs
   app -> scenario : download(id)
   scenario --> app : owning data
+end
 end
 @enduml
