@@ -89,9 +89,17 @@ detail::DeviceRequirements graphRequirements() {
     return requirements;
 }
 
+ScenarioOptions graphOptions(bool debugMarkers) {
+    ScenarioOptions options;
+    options.enableGPUDebugMarkers = debugMarkers;
+    return options;
+}
+
 class WorkloadDataGraph : public testing::Test {
   protected:
-    Context context{ScenarioOptions{}, graphRequirements()};
+    explicit WorkloadDataGraph(bool debugMarkers = false) : context(graphOptions(debugMarkers), graphRequirements()) {}
+
+    Context context;
     ResourceManager resources;
     DataManager data;
     std::shared_ptr<WorkloadRuntime> runtime = std::make_shared<WorkloadRuntime>(context);
@@ -180,6 +188,11 @@ class WorkloadDataGraph : public testing::Test {
     }
 };
 
+class WorkloadProfiling : public WorkloadDataGraph, public testing::WithParamInterface<bool> {
+  public:
+    WorkloadProfiling() : WorkloadDataGraph(GetParam()) {}
+};
+
 TEST_F(WorkloadDataGraph, RecordsMaxpoolWithReorderedSparseBindings) {
     const auto input = addTensor({1, 16, 16, 16}, vk::Format::eR8Sint);
     const auto output = addTensor({1, 8, 8, 16}, vk::Format::eR8Sint, Tiling::Optimal);
@@ -242,7 +255,7 @@ TEST_F(WorkloadDataGraph, ReportsSessionMemoryForStandaloneAndVgfDispatches) {
     EXPECT_EQ(memory.usages[1].sessionMemoryBytes, expectedBytes);
 }
 
-TEST_F(WorkloadDataGraph, ProfilesVgfKindsWithStableQueryPairsAcrossRuns) {
+TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) {
     const auto input = addTensor({1, 16, 16, 16}, vk::Format::eR8Sint);
     const auto output = addTensor({1, 8, 8, 16}, vk::Format::eR8Sint);
     const std::vector<int8_t> values(size_t{16} * 16 * 16, 0);
@@ -257,20 +270,40 @@ TEST_F(WorkloadDataGraph, ProfilesVgfKindsWithStableQueryPairsAcrossRuns) {
     auto &dispatcher = const_cast<vk::raii::detail::DeviceDispatcher &>(*context.device().getDispatcher());
     static PFN_vkCmdWriteTimestamp2 timestamp;
     static PFN_vkCmdPipelineBarrier2 barrier;
+    static PFN_vkCmdBeginDebugUtilsLabelEXT beginLabel;
+    static PFN_vkCmdEndDebugUtilsLabelEXT endLabel;
     timestamp = dispatcher.vkCmdWriteTimestamp2;
     barrier = dispatcher.vkCmdPipelineBarrier2;
+    beginLabel = dispatcher.vkCmdBeginDebugUtilsLabelEXT;
+    endLabel = dispatcher.vkCmdEndDebugUtilsLabelEXT;
+    static bool markersEnabled;
+    markersEnabled = GetParam();
+    if (markersEnabled) {
+        ASSERT_NE(beginLabel, nullptr);
+        ASSERT_NE(endLabel, nullptr);
+    }
     static std::vector<std::pair<VkPipelineStageFlags2, uint32_t>> stamps;
+    // An empty name records an end label, making nesting and order observable.
+    static std::vector<std::string> labels;
     static uint32_t vgfQueryEnd;
     static bool inSegment;
     inSegment = false;
     const ScopeExit<void()> restore([&] {
         dispatcher.vkCmdWriteTimestamp2 = timestamp;
         dispatcher.vkCmdPipelineBarrier2 = barrier;
+        dispatcher.vkCmdBeginDebugUtilsLabelEXT = beginLabel;
+        dispatcher.vkCmdEndDebugUtilsLabelEXT = endLabel;
     });
     dispatcher.vkCmdWriteTimestamp2 =
         +[](VkCommandBuffer command, VkPipelineStageFlags2 stage, VkQueryPool pool, uint32_t query) {
             stamps.emplace_back(stage, query);
             if (query >= 2 && query < vgfQueryEnd) {
+                if (markersEnabled) {
+                    EXPECT_FALSE(labels.empty());
+                    if (!labels.empty()) {
+                        EXPECT_EQ(labels.back(), "vgf/segment_" + std::to_string((query - 2) / 2));
+                    }
+                }
                 inSegment = query % 2 == 0;
             }
             timestamp(command, stage, pool, query);
@@ -278,6 +311,18 @@ TEST_F(WorkloadDataGraph, ProfilesVgfKindsWithStableQueryPairsAcrossRuns) {
     dispatcher.vkCmdPipelineBarrier2 = +[](VkCommandBuffer command, const VkDependencyInfo *info) {
         EXPECT_FALSE(inSegment) << "Synchronization must remain outside VGF segment query pairs";
         barrier(command, info);
+    };
+    dispatcher.vkCmdBeginDebugUtilsLabelEXT = +[](VkCommandBuffer command, const VkDebugUtilsLabelEXT *label) {
+        labels.emplace_back(label->pLabelName);
+        if (beginLabel) {
+            beginLabel(command, label);
+        }
+    };
+    dispatcher.vkCmdEndDebugUtilsLabelEXT = +[](VkCommandBuffer command) {
+        labels.emplace_back();
+        if (endLabel) {
+            endLabel(command);
+        }
     };
     const std::vector<std::vector<wl::ExecutableKind>> sequences{
         {wl::ExecutableKind::Compute},
@@ -287,6 +332,15 @@ TEST_F(WorkloadDataGraph, ProfilesVgfKindsWithStableQueryPairsAcrossRuns) {
     for (const auto &kinds : sequences) {
         TempFolder folder("vgf_profiling");
         const auto execution = prepareVgf(folder, kinds);
+        std::vector<std::string> expectedLabels;
+        if (markersEnabled) {
+            expectedLabels = {"dispatch (before)", "barriers (pipeline implicit)", "", ""};
+            for (size_t i = 0; i < kinds.size(); ++i) {
+                expectedLabels.push_back("vgf/segment_" + std::to_string(i));
+                expectedLabels.emplace_back();
+            }
+            expectedLabels.insert(expectedLabels.end(), {"dispatch (after)", "barriers (pipeline implicit)", "", ""});
+        }
         for (const bool enabled : {false, true}) {
             SCOPED_TRACE(testing::Message() << "segments=" << kinds.size() << " profiling=" << enabled);
             Compute compute(context);
@@ -318,8 +372,10 @@ TEST_F(WorkloadDataGraph, ProfilesVgfKindsWithStableQueryPairsAcrossRuns) {
             EXPECT_EQ(memory.usages.back().commandName, "after");
             for (int iteration = 0; iteration < 2; ++iteration) {
                 stamps.clear();
+                labels.clear();
                 compute.submitAndWaitOnFence();
                 EXPECT_FALSE(inSegment);
+                EXPECT_EQ(labels, expectedLabels);
                 if (enabled) {
                     const auto profile = compute.getRuntimeProfilingData();
                     ASSERT_EQ(profile.commands.size(), kinds.size() + 2);
@@ -352,6 +408,8 @@ TEST_F(WorkloadDataGraph, ProfilesVgfKindsWithStableQueryPairsAcrossRuns) {
         }
     }
 }
+
+INSTANTIATE_TEST_SUITE_P(DebugMarkers, WorkloadProfiling, testing::Bool());
 
 TEST_F(WorkloadDataGraph, DumpsVgfGraphExecutablesInCommandOrder) {
     TempFolder folder("vgf_graph_dumps");
