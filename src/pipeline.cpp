@@ -229,14 +229,29 @@ namespace {
 void makeResourceInfos(const std::vector<TypedBinding> &bindings, const DataManager &dataManager,
                        std::vector<vk::TensorDescriptionARM> &tensorDescriptions,
                        std::vector<vk::DataGraphPipelineResourceInfoARM> &resourceInfos,
-                       std::vector<vk::DataGraphPipelineResourceInfoImageLayoutARM> &imageLayouts) {
+                       std::vector<vk::DataGraphPipelineResourceInfoImageLayoutARM> &imageLayouts
+#ifdef VK_ARM_tensors2
+                       ,
+                       std::vector<vk::BlockScaledTensorDescriptionARM> &scaledDescriptions
+#endif
+) {
     tensorDescriptions.reserve(tensorDescriptions.size() + bindings.size());
     resourceInfos.reserve(resourceInfos.size() + bindings.size());
     imageLayouts.reserve(imageLayouts.size() + bindings.size());
+#ifdef VK_ARM_tensors2
+    scaledDescriptions.reserve(bindings.size());
+#endif
 
     for (const auto &binding : bindings) {
         if (const auto *tensorId = std::get_if<TensorId>(&binding.resource)) {
             const auto &tensor = dataManager.getTensor(*tensorId);
+#ifdef VK_ARM_tensors2
+            if (tensor.blockScaling()) {
+                scaledDescriptions.push_back(tensor.blockScaledDescription());
+                resourceInfos.emplace_back(binding.set, binding.id, 0, &scaledDescriptions.back());
+                continue;
+            }
+#endif
             const auto &shape = tensor.shape();
             const auto &stridesVec = tensor.dimStrides();
             const auto *strides = stridesVec.empty() ? nullptr : stridesVec.data();
@@ -466,7 +481,15 @@ Pipeline::Pipeline(const CommonArguments &args, const uint32_t segmentIndex, con
     std::vector<vk::TensorDescriptionARM> tensorDescriptions;
     std::vector<vk::DataGraphPipelineResourceInfoImageLayoutARM> imageLayouts;
     std::vector<vk::DataGraphPipelineResourceInfoARM> resourceInfos;
-    makeResourceInfos(args.bindings, dataManager, tensorDescriptions, resourceInfos, imageLayouts);
+#ifdef VK_ARM_tensors2
+    std::vector<vk::BlockScaledTensorDescriptionARM> scaledDescriptions;
+#endif
+    makeResourceInfos(args.bindings, dataManager, tensorDescriptions, resourceInfos, imageLayouts
+#ifdef VK_ARM_tensors2
+                      ,
+                      scaledDescriptions
+#endif
+    );
 
     graphComputePipelineCommon(args.ctx, segmentIndex, vgfView, args.pipelineCache, resourceInfos,
                                enableNeuralStatistics, neuralStatisticsMode);

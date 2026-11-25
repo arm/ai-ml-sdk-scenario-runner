@@ -5,11 +5,24 @@
 
 #include "group_manager.hpp"
 #include "logging.hpp"
+#include "resource_manager.hpp"
 
 #include <algorithm>
 #include <stdexcept>
 
 namespace mlsdk::scenariorunner {
+
+void detail::addResourceToMemoryGroup(GroupManager &groups, const ResourceManager &resources, MemoryGroupId group,
+                                      MemoryResourceId resource) {
+#ifdef VK_ARM_tensors2
+    if (const auto *id = std::get_if<TensorId>(&resource); id && resources.get(*id).blockScaling) {
+        throw std::runtime_error("Block-scaled tensor alias groups are not supported");
+    }
+#else
+    static_cast<void>(resources);
+#endif
+    groups.addResourceToGroup(group, resource);
+}
 
 MemoryGroupId GroupManager::createMemoryGroup() {
     if (_finalized) {

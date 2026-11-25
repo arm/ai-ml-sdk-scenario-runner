@@ -57,7 +57,10 @@ class VgfView {
     size_t getNumSegments() const;
     ModuleType getSegmentType(uint32_t segmentIndex) const;
     std::string getSegmentName(uint32_t segmentIndex) const;
-    bool hasTensorIntermediates() const;
+    bool hasTensorIntermediates(bool scaledOnly = false) const;
+#ifdef VK_ARM_tensors2
+    std::optional<BlockScalingInfo> getTensorBlockScaling(uint32_t mrtIndex) const;
+#endif
     bool hasImageBindings(uint32_t segmentIndex) const;
 
     bool hasSPVModule(uint32_t segmentIndex) const;

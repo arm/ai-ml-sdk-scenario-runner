@@ -4,17 +4,27 @@
  */
 
 #include "device_selection.hpp"
+#include "pipeline.hpp"
+#include "scenario_build_data.hpp"
+#include "scenario_runner/scenario.hpp"
 #include "scenario_runner/scenario_builder.hpp"
 #include "tensor.hpp"
+#include "vgf-utils/temp_folder.hpp"
+#include "vgf/encoder.hpp"
+#include "vgf/vulkan_helpers.generated.hpp"
+#include "vgf_view.hpp"
 
 #include <gtest/gtest.h>
+#include <spirv-tools/libspirv.hpp>
 
+#include <fstream>
 #include <set>
 #include <utility>
 
 #ifdef VK_ARM_tensors2
 namespace {
 using namespace mlsdk::scenariorunner;
+namespace vgf = mlsdk::vgflib;
 
 TensorInfo scaledInfo(vk::Format format = vk::Format::eR8SfloatFpencodingFloat8E4M3ARM) {
     TensorInfo info{};
@@ -26,10 +36,60 @@ TensorInfo scaledInfo(vk::Format format = vk::Format::eR8SfloatFpencodingFloat8E
     return info;
 }
 
+TensorData payload() {
+    TensorData data;
+    data.shape = {64};
+    data.format = vk::Format::eR8SfloatFpencodingFloat8E4M3ARM;
+    data.blockScaling = BlockScalingInfo{{32}};
+    for (uint8_t i = 0; i < 64; ++i) {
+        data.data.push_back(std::byte{i});
+    }
+    data.scales = {std::byte{0x7e}, std::byte{0x81}};
+    return data;
+}
+
 detail::DeviceRequirements scaledRequirements() {
     detail::DeviceRequirements requirements;
     requirements.capabilities = detail::DeviceCapability::Tensors | detail::DeviceCapability::TensorBlockScaled;
     return requirements;
+}
+
+template <typename Action> void expectError(Action action, std::string_view expectedError) {
+    try {
+        action();
+        ADD_FAILURE() << "Expected validation to fail";
+    } catch (const std::runtime_error &error) {
+        EXPECT_NE(std::string_view(error.what()).find(expectedError), std::string_view::npos) << error.what();
+    }
+}
+
+TEST(ScaledTensor, PublicCppRoundTripRetainsBothPlanes) {
+    auto builder = createScenarioBuilder();
+    auto info = scaledInfo();
+    info.tiling = Tiling::Unknown;
+    const auto id = builder->addTensor(info);
+    const auto scenario = builder->build(ScenarioOptions{});
+    const auto data = payload();
+    scenario->upload(id, data.view());
+    const auto output = scenario->download(id);
+    EXPECT_EQ(output.data, data.data);
+    EXPECT_EQ(output.scales, data.scales);
+    EXPECT_EQ(output.shape, data.shape);
+    ASSERT_TRUE(output.blockScaling);
+    EXPECT_EQ(output.blockScaling->blockShape, data.blockScaling->blockShape);
+    EXPECT_EQ(output.blockScaling->format, data.blockScaling->format);
+    EXPECT_EQ(output.format, data.format);
+
+    // A bad second upload must not partially overwrite the value plane.
+    auto invalid = data;
+    invalid.data.assign(64, std::byte{0xff});
+    invalid.scales.pop_back();
+    EXPECT_THROW(scenario->upload(id, invalid.view()), std::runtime_error);
+    auto missingValues = data.view();
+    missingValues.data = nullptr;
+    EXPECT_THROW(scenario->upload(id, missingValues), std::runtime_error);
+    EXPECT_EQ(scenario->download(id).data, data.data);
+    EXPECT_EQ(scenario->download(id).scales, data.scales);
 }
 
 TEST(ScaledTensor, QueriesAndBindsBothPlanesOfOneTensor) {
@@ -88,10 +148,244 @@ TEST(ScaledTensor, InvalidTensorSetupIsRejected) {
     info = scaledInfo();
     info.blockScaling->format = vk::Format::eR8Uint;
     EXPECT_THROW(Tensor{info}.setup(context), std::runtime_error);
+    info = scaledInfo();
+    info.blockScaling->blockShape = {16};
+    expectError([&] { Tensor{info}.setup(context); }, "block shape [32]");
+    info = scaledInfo();
+    info.shape = {63};
+    expectError([&] { Tensor{info}.setup(context); }, "divisible");
     auto memoryManager = std::make_shared<ResourceMemoryManager>();
     memoryManager->markShared();
     EXPECT_THROW(Tensor{scaledInfo()}.setup(context, memoryManager), std::runtime_error);
+    context._optionals.tensor_block_scaled = false;
+    expectError([&] { Tensor{scaledInfo()}.setup(context); }, "tensorBlockScaled");
 }
 
+enum class ScaledVgfAlias { None, Input, Intermediate };
+
+std::filesystem::path scaledVgf(TempFolder &folder, ScaledVgfAlias alias = ScaledVgfAlias::None,
+                                uint32_t blockSize = 32, bool includeImage = false) {
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto input = encoder->AddInputResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM),
+                                                 vgf::ToFormatType(scaledInfo().format), {64}, {});
+    const auto intermediate = encoder->AddIntermediateResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM),
+                                                               vgf::ToFormatType(scaledInfo().format), {64}, {});
+    for (const auto resource : {input, intermediate}) {
+        encoder->AddScaledTensorConfig(resource, {blockSize}, vgf::ScaleFormat::E8M0);
+    }
+    if (alias != ScaledVgfAlias::None) {
+        encoder->SetAliasGroup(alias == ScaledVgfAlias::Input ? input : intermediate, 1);
+    }
+    const auto in = encoder->AddBindingSlot(3, input);
+    const auto out = encoder->AddBindingSlot(7, intermediate);
+    const auto descriptors = encoder->AddDescriptorSetInfo({in, out});
+    // An identity graph exercises creation without requiring scaled arithmetic operators.
+    const std::string assembly = R"(
+        OpCapability Shader
+        OpCapability GraphARM
+        OpCapability TensorsARM
+        OpCapability TensorsBlockScaledARM
+        OpCapability Float8EXT
+        OpCapability Float8UnsignedE8M0EXT
+        OpExtension "SPV_ARM_graph"
+        OpExtension "SPV_ARM_tensors"
+        OpExtension "SPV_ARM_tensors_block_scaled"
+        OpExtension "SPV_EXT_float8"
+        OpExtension "SPV_EXT_ocp_microscaling_types"
+        OpMemoryModel Logical GLSL450
+        OpDecorate %input DescriptorSet 0
+        OpDecorate %input Binding 3
+        OpDecorate %output DescriptorSet 0
+        OpDecorate %output Binding 7
+        %fp8 = OpTypeFloat 8 Float8E4M3EXT
+        %e8m0 = OpTypeFloat 8 Float8UnsignedE8M0EXT
+        %uint = OpTypeInt 32 0
+        %zero = OpConstant %uint 0
+        %one = OpConstant %uint 1
+        %thirtyTwo = OpConstant %uint 32
+        %sixtyFour = OpConstant %uint 64
+        %shapeType = OpTypeArray %uint %one
+        %blockShape = OpConstantComposite %shapeType %thirtyTwo
+        %shape = OpConstantComposite %shapeType %sixtyFour
+        %block = OpTypeTensorScaledBlockARM %fp8 %e8m0 %blockShape
+        %tensor = OpTypeTensorARM %block %one %shape
+        %pointer = OpTypePointer UniformConstant %tensor
+        %input = OpVariable %pointer UniformConstant
+        %output = OpVariable %pointer UniformConstant
+        %graphType = OpTypeGraphARM 1 %tensor %tensor
+        OpGraphEntryPointARM %graph "main" %input %output
+        %graph = OpGraphARM %graphType
+        %value = OpGraphInputARM %tensor %zero
+        OpGraphSetOutputARM %value %zero
+        OpGraphEndARM
+    )";
+    spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
+    std::vector<uint32_t> spirv;
+    if (!tools.Assemble(assembly, &spirv)) {
+        throw std::runtime_error("Cannot assemble scaled metadata fixture");
+    }
+    const auto module = encoder->AddModule(vgf::ModuleType::GRAPH, "scaled_metadata", "main", spirv);
+    std::vector<vgf::BindingSlotRef> inputs{in};
+    std::vector<std::string> inputNames{"scaled"};
+    if (includeImage) {
+        // External bindings are validated even when this segment does not use them.
+        const auto image = encoder->AddInputResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+                                                     vgf::ToFormatType(VK_FORMAT_R8G8B8A8_UNORM), {1, 1, 1, 4}, {});
+        inputs.push_back(encoder->AddBindingSlot(9, image));
+        inputNames.emplace_back("image");
+    }
+    encoder->AddModelSequenceInputsOutputs(inputs, inputNames, {}, {});
+    encoder->AddSegmentInfo(module, "scaled_metadata", {descriptors}, {in}, {out},
+                            std::vector<vgf::GraphConstantBindingRef>{}, {1, 1, 1});
+    encoder->Finish();
+    const auto path = folder.relative("scaled.vgf");
+    std::ofstream file(path, std::ios::binary);
+    encoder->WriteTo(file);
+    return path;
+}
+
+TEST(ScaledTensor, BuilderRejectsScaledGroupsAndStandaloneGraphs) {
+    auto builder = createScenarioBuilder();
+    const auto input = builder->addTensor(scaledInfo());
+    const auto group = builder->createMemoryGroup();
+    expectError([&] { builder->addResourceToMemoryGroup(group, input); }, "alias groups");
+    const auto buffer = builder->addBuffer(BufferInfo{"ordinary", 64});
+    builder->addResourceToMemoryGroup(group, buffer);
+    expectError([&] { builder->addResourceToMemoryGroup(group, input); }, "alias groups");
+
+    DispatchDataGraphData dispatch{builder->addShader(ShaderInfo{})};
+    dispatch.bindings = {{0, 3, input, {}, vk::DescriptorType::eTensorARM}};
+    expectError([&] { builder->addDispatchDataGraph(dispatch); }, "standalone Workload Library graphs");
+}
+
+TEST(ScaledTensor, MissingScalePayloadIsRejectedBeforeSetup) {
+    auto data = payload();
+    data.scales.clear();
+    const Tensor tensor{scaledInfo()};
+    expectError([&] { tensor.validateUpload(data.view()); }, "scale payload");
+
+    detail::ScenarioBuildData buildData;
+    const auto input = buildData.resources.addTensor(scaledInfo());
+    buildData.initializations.emplace_back(detail::TensorInitialization{input, std::move(data), "scaled"});
+    expectError([&] { detail::createScenario(ScenarioOptions{}, std::move(buildData)); }, "scale payload");
+}
+
+TEST(ScaledTensor, InvalidVgfBindingsAreRejectedBeforeSetup) {
+    TempFolder folder("sr_scaled_vgf_bindings");
+    const auto view = VgfView::createVgfView(scaledVgf(folder).string());
+    DataManager dataManager;
+    expectError([&] { view.resolveBindings(0, dataManager, {}, {}); }, "No resource found");
+    auto ordinary = scaledInfo();
+    ordinary.blockScaling.reset();
+    const TensorId input{0};
+    dataManager.createTensor(input, ordinary);
+    const std::vector<TypedBinding> bindings{{0, 3, input, {}, vk::DescriptorType::eTensorARM}};
+    expectError([&] { view.resolveBindings(0, dataManager, bindings, {}); }, "block scaling does not match");
+}
+
+TEST(ScaledTensor, HandAuthoredVgfCreatesBothPlanes) {
+    TempFolder folder("sr_scaled_vgf");
+    detail::ScenarioBuildData buildData;
+    const auto input = buildData.resources.addTensor(scaledInfo());
+    VgfInfo info;
+    info.src = loadVgfView(scaledVgf(folder).string());
+    DispatchVgfData dispatch{buildData.resources.addVgf(info)};
+    dispatch.bindings = {{0, 3, input, {}, vk::DescriptorType::eTensorARM}};
+    buildData.commands.emplace_back(std::move(dispatch));
+    buildData.initializations.emplace_back(detail::TensorInitialization{input, payload(), "scaled"});
+    const auto scenario = detail::createScenario(ScenarioOptions{}, std::move(buildData));
+    const auto output = scenario->download(input);
+    EXPECT_EQ(output.data, payload().data);
+    EXPECT_EQ(output.scales, payload().scales);
+}
+
+TEST(ScaledTensor, VgfValidatesImageBindingsAfterResourceSetup) {
+    TempFolder folder("sr_scaled_vgf_image");
+    auto builder = createScenarioBuilder();
+    VgfInfo info;
+    info.src = loadVgfView(scaledVgf(folder, ScaledVgfAlias::None, 32, true).string());
+    ImageInfo image{};
+    image.shape = {1, 1, 1, 1};
+    image.format = vk::Format::eR8G8B8A8Unorm;
+    image.targetFormat = image.format;
+    image.mips = 1;
+    image.isStorage = true;
+    DispatchVgfData dispatch{builder->addVgf(info)};
+    dispatch.bindings = {{0, 3, builder->addTensor(scaledInfo()), {}, vk::DescriptorType::eTensorARM},
+                         {0, 9, builder->addImage(image), {}, vk::DescriptorType::eStorageImage}};
+    builder->addDispatchVgf(std::move(dispatch));
+    EXPECT_NO_THROW(builder->build(ScenarioOptions{}));
+}
+
+TEST(ScaledTensor, VgfPipelineDescribesBothPlanesWithOneBindingPerTensor) {
+    TempFolder folder("sr_scaled_vgf_pipeline");
+    const auto view = VgfView::createVgfView(scaledVgf(folder).string());
+    auto requirements = scaledRequirements();
+    requirements.capabilities |= detail::DeviceCapability::DataGraphShaderModules;
+    requirements.queueFlags |= vk::QueueFlagBits::eDataGraphARM;
+    Context context{ScenarioOptions{}, requirements};
+    DataManager dataManager;
+    const TensorId input{0};
+    const TensorId intermediate{1};
+    dataManager.createTensor(input, scaledInfo());
+    dataManager.createTensor(intermediate, scaledInfo());
+    dataManager.getTensorMut(input).setup(context);
+    dataManager.getTensorMut(intermediate).setup(context);
+    const std::vector<TypedBinding> bindings{{0, 3, input, {}, vk::DescriptorType::eTensorARM},
+                                             {0, 7, intermediate, {}, vk::DescriptorType::eTensorARM}};
+
+    // Inspect graph resource descriptions through the existing Pipeline constructor.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+    auto &dispatcher = const_cast<vk::raii::detail::DeviceDispatcher &>(*context.device().getDispatcher());
+    static PFN_vkCreateDataGraphPipelinesARM create;
+    create = dispatcher.vkCreateDataGraphPipelinesARM;
+    static bool called;
+    called = false;
+    // cppcheck-suppress redundantAssignment
+    dispatcher.vkCreateDataGraphPipelinesARM =
+        +[](VkDevice device, VkDeferredOperationKHR operation, VkPipelineCache cache, uint32_t count,
+            const VkDataGraphPipelineCreateInfoARM *infos, const VkAllocationCallbacks *callbacks,
+            VkPipeline *pipelines) {
+            called = true;
+            EXPECT_EQ(count, 1u);
+            EXPECT_EQ(infos[0].resourceInfoCount, 2u);
+            for (uint32_t i = 0; i < infos[0].resourceInfoCount; ++i) {
+                const auto &resource = infos[0].pResourceInfos[i];
+                EXPECT_EQ(resource.binding, i == 0 ? 3u : 7u);
+                const auto *scaled = static_cast<const VkBlockScaledTensorDescriptionARM *>(resource.pNext);
+                if (!scaled) {
+                    ADD_FAILURE() << "Missing block-scaled graph resource description";
+                    return VK_ERROR_UNKNOWN;
+                }
+                EXPECT_EQ(scaled->sType, VK_STRUCTURE_TYPE_BLOCK_SCALED_TENSOR_DESCRIPTION_ARM);
+                EXPECT_EQ(scaled->planeCount, 2u);
+                EXPECT_EQ(scaled->pPlaneTypes[0], VK_TENSOR_PLANE_VALUES_ARM);
+                EXPECT_EQ(scaled->pPlaneTypes[1], VK_TENSOR_PLANE_SCALES_ARM);
+                EXPECT_EQ(scaled->pPlaneDescriptions[0].pDimensions[0], 64);
+                EXPECT_EQ(scaled->pPlaneDescriptions[1].pDimensions[0], 2);
+                EXPECT_EQ(scaled->pPlaneDescriptions[1].format, VK_FORMAT_R8_UFLOAT_FPENCODING_FLOAT8UNSIGNEDE8M0_ARM);
+            }
+            return create(device, operation, cache, count, infos, callbacks, pipelines);
+        };
+    const Pipeline pipeline{{context, "scaled_metadata", bindings, {}}, 0, view, dataManager, false, {}};
+    EXPECT_TRUE(called);
+}
+
+TEST(ScaledTensor, VgfRejectsAliasesAndUnsupportedBlocks) {
+    TempFolder folder("sr_scaled_vgf_invalid");
+    for (const auto alias : {ScaledVgfAlias::None, ScaledVgfAlias::Input, ScaledVgfAlias::Intermediate}) {
+        auto builder = createScenarioBuilder();
+        const uint32_t blockSize = alias == ScaledVgfAlias::None ? 16 : 32;
+        VgfInfo info;
+        info.src = loadVgfView(scaledVgf(folder, alias, blockSize).string());
+        auto input = scaledInfo();
+        input.blockScaling->blockShape = {blockSize};
+        DispatchVgfData dispatch{builder->addVgf(info)};
+        dispatch.bindings = {{0, 3, builder->addTensor(input), {}, vk::DescriptorType::eTensorARM}};
+        builder->addDispatchVgf(std::move(dispatch));
+        expectError([&] { builder->build(ScenarioOptions{}); },
+                    alias == ScaledVgfAlias::None ? "block shape [32]" : "alias groups");
+    }
+}
 } // namespace
 #endif

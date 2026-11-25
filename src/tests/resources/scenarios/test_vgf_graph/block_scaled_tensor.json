@@ -32,6 +32,7 @@
                 "src": "blockScaledInput.npy",
                 "format": "VK_FORMAT_R8_SFLOAT_FPENCODING_FLOAT8E4M3_ARM",
                 "uid": "blockScaledInput",
+                "tiling": "LINEAR",
                 "block_scaling": {
                     "block_shape": [16],
                     "format": "E8M0",
@@ -46,6 +47,7 @@
                 "dst": "blockScaledOutput.npy",
                 "format": "VK_FORMAT_R8_SFLOAT_FPENCODING_FLOAT8E4M3_ARM",
                 "uid": "blockScaledOutput",
+                "tiling": "LINEAR",
                 "block_scaling": {
                     "block_shape": [32],
                     "format": "E8M0",

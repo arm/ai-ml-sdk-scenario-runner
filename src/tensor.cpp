@@ -206,6 +206,9 @@ Tensor::Tensor(TensorInfo tensorInfo)
 {
 #ifdef VK_ARM_tensors2
     if (_blockScaling) {
+        if (tensorInfo.tiling == Tiling::Unknown) {
+            _tiling = vk::TensorTilingARM::eLinear;
+        }
         if (tensorInfo.sparsityDimension != -1 || _descriptorBufferCaptureReplay) {
             throw std::runtime_error("Block-scaled tensors require dense storage without capture replay");
         }
@@ -301,11 +304,10 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
 
     vk::TensorCreateInfoARM createInfo(flags, &description, vk::SharingMode::eExclusive);
 #ifdef VK_ARM_tensors2
-    std::optional<BlockScaledTensorDescription> scaled;
     vk::BlockScaledTensorDescriptionARM scaledDescription;
     if (_blockScaling) {
-        scaled.emplace(_shape, _dataType, *_blockScaling, _tiling, _usageFlags);
-        scaledDescription = scaled->description();
+        _blockScaledDescription.emplace(_shape, _dataType, *_blockScaling, _tiling, _usageFlags);
+        scaledDescription = blockScaledDescription();
         createInfo.pDescription = nullptr;
         createInfo.pNext = &scaledDescription;
     }
@@ -336,7 +338,7 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
         planeInfo.planeIndex = 1;
         const auto scaleRequirements = ctx.device().getTensorMemoryRequirementsARM(memInfo).memoryRequirements;
         _scaleSize = scaleRequirements.size;
-        if (_size < dataSize() || _scaleSize < totalElementsFromShape(scaled->scaleShape)) {
+        if (_size < dataSize() || _scaleSize < totalElementsFromShape(_blockScaledDescription->scaleShape)) {
             throw std::runtime_error("Tensor plane memory requirements are smaller than the logical payload");
         }
         _scaleMemoryManager = std::make_shared<ResourceMemoryManager>();
@@ -544,9 +546,10 @@ std::vector<std::byte> Tensor::getLinearTensorData(const Context &ctx) const {
     return out;
 }
 
-void Tensor::store(const Context &ctx, const std::string &filename) const {
+void Tensor::store(const Context &ctx, const std::string &filename,
+                   const std::optional<std::filesystem::path> &scales) const {
     const auto tensorData = download(ctx);
-    writeTensorFiles(tensorData, filename);
+    writeTensorFiles(tensorData, filename, scales);
 }
 
 const std::string &Tensor::debugName() const { return _debugName; }

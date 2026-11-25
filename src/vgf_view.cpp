@@ -331,11 +331,12 @@ std::string VgfView::getSegmentName(uint32_t segmentIndex) const {
     return "segment_" + std::to_string(segmentIndex);
 }
 
-bool VgfView::hasTensorIntermediates() const {
+bool VgfView::hasTensorIntermediates(bool scaledOnly) const {
     for (uint32_t resourceIndex = 0; resourceIndex < resourceTableDecoder->size(); ++resourceIndex) {
         if (resourceTableDecoder->getCategory(resourceIndex) == vgflib::ResourceCategory::INTERMEDIATE &&
             resourceTableDecoder->getDescriptorType(resourceIndex).value_or(DESCRIPTOR_TYPE_UNKNOWN) ==
-                DESCRIPTOR_TYPE_TENSOR_ARM) {
+                DESCRIPTOR_TYPE_TENSOR_ARM &&
+            (!scaledOnly || resourceTableDecoder->getScaledTensorConfigHandle(resourceIndex))) {
             return true;
         }
     }
@@ -509,6 +510,25 @@ std::optional<uint32_t> VgfView::getModelInterfaceMrtIndex(uint32_t bindingId) c
     return findModelInterfaceMrtIndex(modelInterface, bindingId);
 }
 
+#ifdef VK_ARM_tensors2
+std::optional<BlockScalingInfo> VgfView::getTensorBlockScaling(uint32_t mrtIndex) const {
+    const auto *config = resourceTableDecoder->getScaledTensorConfigHandle(mrtIndex);
+    if (!config) {
+        return std::nullopt;
+    }
+    if (!resourceTableDecoder->getTensorStride(mrtIndex).empty()) {
+        throw std::runtime_error("Block-scaled VGF tensors require implicit dense strides");
+    }
+    if (resourceTableDecoder->getScaledTensorConfigScaleFormat(config) != vgflib::ScaleFormat::E8M0) {
+        throw std::runtime_error("Block-scaled VGF tensors require E8M0 scales");
+    }
+    const auto blocks = resourceTableDecoder->getScaledTensorConfigBlockShape(config);
+    BlockScalingInfo scaling;
+    scaling.blockShape.assign(blocks.begin(), blocks.end());
+    return scaling;
+}
+#endif
+
 vgflib::DataView<int64_t> VgfView::getTensorShape(uint32_t mrtIndex) const {
     if (const auto resolvedShape = resolvedMrtShapes.find(mrtIndex); resolvedShape != resolvedMrtShapes.end()) {
         return {resolvedShape->second.data(), resolvedShape->second.size()};
@@ -613,6 +633,19 @@ void VgfView::validateResource(const IResourceViewer &resourceViewer, uint32_t v
                                      " but scenario tensor '" + tensor.debugName() + "' has format " +
                                      vk::to_string(tensor.dataType()));
         }
+#ifdef VK_ARM_tensors2
+        const auto scaling = getTensorBlockScaling(vgfMrtIndex);
+        const auto &actualScaling = tensor.blockScaling();
+        if (scaling.has_value() != actualScaling.has_value() ||
+            (scaling &&
+             (scaling->blockShape != actualScaling->blockShape || scaling->format != actualScaling->format))) {
+            throw std::runtime_error(getVgfContext() + " block scaling does not match the scenario tensor");
+        }
+#else
+        if (resourceTableDecoder->getScaledTensorConfigHandle(vgfMrtIndex)) {
+            throw std::runtime_error("Block-scaled VGF tensors require VK_ARM_tensors2 headers");
+        }
+#endif
     } break;
     case DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
     case DESCRIPTOR_TYPE_STORAGE_IMAGE: {
@@ -675,6 +708,16 @@ VgfResourceCreationResult VgfView::createIntermediateResources(IResourceCreator 
                 info.debugName = std::move(debugName);
                 info.shape.assign(shape.begin(), shape.end());
                 info.format = vk::Format(format);
+#ifdef VK_ARM_tensors2
+                info.blockScaling = getTensorBlockScaling(resourceIndex);
+                if (info.blockScaling) {
+                    info.tiling = Tiling::Linear;
+                }
+#else
+                if (resourceTableDecoder->getScaledTensorConfigHandle(resourceIndex)) {
+                    throw std::runtime_error("Block-scaled VGF tensors require VK_ARM_tensors2 headers");
+                }
+#endif
 
                 // Create Scenario Runner tensor
                 addResource(creator.createTensor(std::move(info)));
