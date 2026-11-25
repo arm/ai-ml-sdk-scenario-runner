@@ -75,6 +75,7 @@
   "guards": {
     "Format.R8Float8UnsignedE8M0Arm": [
       "BlockScalingInfo",
+      "TensorInfo.block_scaling",
       "TensorData.block_scaling"
     ]
   },

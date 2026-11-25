@@ -113,6 +113,11 @@ py::array downloadTensor(const Scenario &scenario, TensorId id) {
     if (!result.format.has_value()) {
         throw std::runtime_error("Downloaded tensor does not define a format");
     }
+#ifdef VK_ARM_tensors2
+    if (result.blockScaling) {
+        throw py::value_error("Use download_tensor_data() to retrieve both planes of a block-scaled tensor");
+    }
+#endif
     return copyToArray(result.data, result.shape, numpyDType(result.format.value(), false));
 }
 
@@ -205,6 +210,18 @@ void pyInitScenario(py::module_ &m) {
                 scenario.upload(id, view);
             },
             "Copy a C-contiguous NumPy array into the tensor selected by ``id``.", py::arg("id"), py::arg("data"))
+        .def(
+            "upload",
+            [](Scenario &scenario, TensorId id, const TensorData &data) {
+                const auto view = data.view();
+                // Keep the GIL so Python setters cannot replace the borrowed payloads.
+                scenario.upload(id, view);
+            },
+            "Copy tensor values and scales with their logical metadata.", py::arg("id"), py::arg("data"))
+        .def(
+            "download_tensor_data", [](const Scenario &scenario, TensorId id) { return scenario.download(id); },
+            "Return TensorData with values, scales, and logical metadata.", py::arg("id"),
+            py::call_guard<py::gil_scoped_release>())
         .def(
             "upload",
             [](Scenario &scenario, ImageId id, const py::array &array) {

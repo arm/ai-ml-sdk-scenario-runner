@@ -102,8 +102,12 @@ Builds using Vulkan® headers that define ``VK_ARM_tensors2`` also expose
 
 ``TensorData.block_scaling`` accepts ``BlockScalingInfo`` metadata, whose
 ``format`` uses ``Format.R8Float8UnsignedE8M0Arm`` for the shared-scale encoding.
-This metadata describes host data; creating block-scaled tensor resources with
-``ScenarioBuilder`` remains unsupported.
+Set matching ``block_scaling`` metadata on ``TensorInfo`` and ``TensorData``.
+Scaled tensors default to ``Tiling.Linear``.
+Use ``scenario.upload(id, tensor_data)`` and ``scenario.download_tensor_data(id)``
+to transfer both payloads; array-only ``download(id)`` rejects scaled tensors.
+For device requirements and supported configurations, see
+:ref:`block-scaled-tensors`.
 
 .. include:: _python_api/api.rst.inc
    :start-after: .. begin-api: [TensorData]
