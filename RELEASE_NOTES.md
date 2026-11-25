@@ -16,6 +16,8 @@
 
 - Support optimal tiling for image and tensor resources. Tiling is optimal by
   default unless a buffer alias is present.
+- Added experimental internal FP8/E8M0 tensor storage and paired transfers
+  using two Vulkan® planes with `[32]` blocks.
 - Added experimental submission of VGF MXFP/E8M0 graph constants through
   `VK_ARM_tensors2`, with values and scales retained in one constant payload.
 - Added schema validation for block-scaled tensor resources with separate value
