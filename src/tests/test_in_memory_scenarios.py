@@ -501,13 +501,16 @@ class TestInMemoryProfiling:
 
     # This test verifies that:
     # - A Python-built in-memory scenario writes a profiling data file.
-    # - The dump contains timestamp records for each Python-defined dispatch.
+    # - GPU and CPU reports retain command names, categories, units and iterations.
+    # - A later run replaces the GPU report without retaining earlier iterations.
     def test_builder_dumps_profiling_for_in_memory_dispatches(
         self, tmp_path, glsl_compiler
     ):
         profiling_path = tmp_path / "profiling.json"
+        counters_path = tmp_path / "counters.json"
         options = sr.ScenarioOptions()
         options.profiling_path = profiling_path
+        options.perf_counters_path = counters_path
 
         builder = sr.ScenarioBuilder()
         shader_id = _add_increment_shader(builder, tmp_path, glsl_compiler)
@@ -525,6 +528,9 @@ class TestInMemoryProfiling:
         # Builder-created scenarios must emit the same profiling data as JSON scenarios.
         scenario.upload(input_id, np.array([1, 2, 3, 4], dtype=np.uint32))
         scenario.run(repeat_count=3)
+        np.testing.assert_array_equal(
+            scenario.download(output_id).view(np.uint32), [3, 4, 5, 6]
+        )
 
         profiling_data = json.loads(profiling_path.read_text())
         timestamps = profiling_data["Timestamps"]
@@ -543,6 +549,42 @@ class TestInMemoryProfiling:
             3,
             3,
         ]
+
+        counters = json.loads(counters_path.read_text())
+        assert counters["unit"] == "microseconds"
+        assert counters["Pipeline Setup"]["unit"] == "microseconds"
+        setup = counters["Pipeline Setup"]["counters"]
+        assert [counter["name"] for counter in setup] == [
+            "Create Pipeline: increment"
+        ] * 2
+        assert counters["Run Scenario"]["unit"] == "microseconds"
+        execution = counters["Run Scenario"]["counters"]
+        assert [counter["name"] for counter in execution] == [
+            f"{operation}. Iteration: {iteration}"
+            for iteration in range(1, 4)
+            for operation in (
+                "Reset Query Pool",
+                "Creating Command Buffer",
+                "Submit Commands",
+                "Wait for Fence",
+            )
+        ]
+        assert all(counter["unit"] == "microseconds" for counter in setup + execution)
+
+        scenario.upload(input_id, np.array([11, 12, 13, 14], dtype=np.uint32))
+        scenario.run()
+        np.testing.assert_array_equal(
+            scenario.download(output_id).view(np.uint32), [13, 14, 15, 16]
+        )
+        timestamps = json.loads(profiling_path.read_text())["Timestamps"]
+        assert [timestamp["Command type"] for timestamp in timestamps] == [
+            "ComputeDispatch"
+        ] * 2
+        assert [timestamp["Command name"] for timestamp in timestamps] == [
+            "increment_first",
+            "increment_second",
+        ]
+        assert [timestamp["Iteration"] for timestamp in timestamps] == [1, 1]
 
     # This test verifies that:
     # - Profiling includes dispatches created through VGF external bindings.
