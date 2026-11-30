@@ -31,6 +31,10 @@ Repeated runs reuse query indices and report each iteration separately. Disablin
 timestamp profiling records no timestamp queries; graph-session memory reporting
 remains available independently.
 
+``--enable-gpu-debug-markers`` enables debug labels independently of timestamp
+profiling. VGF executable labels use ``dispatch-name/segment-name`` in execution
+order. Each label encloses its executable's timestamp pair when profiling is enabled.
+
 Profiling memory usage
 ----------------------
 
