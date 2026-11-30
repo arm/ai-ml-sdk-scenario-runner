@@ -9,6 +9,7 @@
 #include "data_manager.hpp"
 #include "device_selection.hpp"
 #include "glsl_compiler.hpp"
+#include "json_writer.hpp"
 #include "resource_manager.hpp"
 #include "utils.hpp"
 #include "workload_data_graph.hpp"
@@ -17,6 +18,8 @@
 #include "vgf-utils/temp_folder.hpp"
 #include "vgf/encoder.hpp"
 #include "vgf/vulkan_helpers.generated.hpp"
+
+#include "nlohmann/json.hpp"
 
 #include <gtest/gtest.h>
 #include <spirv-tools/libspirv.hpp>
@@ -30,6 +33,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -410,6 +414,79 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
 }
 
 INSTANTIATE_TEST_SUITE_P(DebugMarkers, WorkloadProfiling, testing::Bool());
+
+TEST_F(WorkloadDataGraph, WritesVgfReportsWithSegmentAndIterationAttribution) {
+    const std::vector<std::vector<wl::ExecutableKind>> sequences{
+        {wl::ExecutableKind::Compute},
+        {wl::ExecutableKind::Graph},
+        {wl::ExecutableKind::Compute, wl::ExecutableKind::Graph, wl::ExecutableKind::Compute,
+         wl::ExecutableKind::Graph}};
+    for (const auto &kinds : sequences) {
+        TempFolder folder("vgf_reports");
+        const auto execution = prepareVgf(folder, kinds);
+        for (const bool enabled : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "segments=" << kinds.size() << " profiling=" << enabled);
+            Compute compute(context);
+            uint32_t queries = 0;
+            compute.registerVgfExecution(execution, "vgf", queries, true);
+            if (enabled) {
+                compute.setupQueryPool(queries);
+            }
+            const auto memory = compute.getMemoryProfilingData();
+            const auto path = folder.relative(enabled ? "timed.json" : "memory.json");
+            std::vector<RuntimeProfilingData> profiles;
+            for (int iteration = 0; iteration < 2; ++iteration) {
+                compute.submitAndWaitOnFence();
+                std::optional<RuntimeProfilingData> profile;
+                if (enabled) {
+                    profile = compute.getRuntimeProfilingData();
+                    profiles.push_back(*profile);
+                }
+                writeProfilingData(profile, memory, path, iteration, 2);
+            }
+            std::ifstream file(path);
+            ASSERT_TRUE(file);
+            const auto report = nlohmann::json::parse(file);
+            if (enabled) {
+                const auto &timestamps = report.at("Timestamps");
+                ASSERT_EQ(timestamps.size(), 2 * kinds.size());
+                for (size_t iteration = 0; iteration < 2; ++iteration) {
+                    for (size_t segment = 0; segment < kinds.size(); ++segment) {
+                        const auto &row = timestamps.at((iteration * kinds.size()) + segment);
+                        EXPECT_EQ(row.at("Command name"), "vgf/segment_" + std::to_string(segment));
+                        EXPECT_EQ(row.at("Command type"), kinds[segment] == wl::ExecutableKind::Graph
+                                                              ? "DataGraphDispatch"
+                                                              : "ComputeDispatch");
+                        EXPECT_EQ(row.at("Iteration"), iteration + 1);
+                        EXPECT_EQ(row.at("Cycle count before command"), profiles[iteration].timestamps[2 * segment]);
+                        EXPECT_EQ(row.at("Cycle count after command"),
+                                  profiles[iteration].timestamps[(2 * segment) + 1]);
+                    }
+                }
+            } else {
+                EXPECT_FALSE(report.contains("Timestamps"));
+                EXPECT_FALSE(report.contains("Total execution time [ms]"));
+            }
+            ASSERT_EQ(memory.usages.size(), std::count(kinds.begin(), kinds.end(), wl::ExecutableKind::Graph));
+            if (memory.usages.empty()) {
+                EXPECT_FALSE(report.contains("Memory Usage"));
+            } else {
+                const auto &usages = report.at("Memory Usage");
+                ASSERT_EQ(usages.size(), 2 * memory.usages.size());
+                for (size_t iteration = 0; iteration < 2; ++iteration) {
+                    for (size_t graph = 0; graph < memory.usages.size(); ++graph) {
+                        const auto &row = usages.at((iteration * memory.usages.size()) + graph);
+                        EXPECT_EQ(row.at("Command type"), "DataGraphDispatch");
+                        EXPECT_EQ(row.at("Command name"), memory.usages[graph].commandName);
+                        EXPECT_EQ(row.at("Session memory [bytes]"), memory.usages[graph].sessionMemoryBytes);
+                        // Preserve the existing zero-based iteration numbering for memory rows.
+                        EXPECT_EQ(row.at("Iteration"), iteration);
+                    }
+                }
+            }
+        }
+    }
+}
 
 TEST_F(WorkloadDataGraph, DumpsVgfGraphExecutablesInCommandOrder) {
     TempFolder folder("vgf_graph_dumps");
