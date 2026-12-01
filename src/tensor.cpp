@@ -85,12 +85,9 @@ ScaledValueFileLayout scaledValueFileLayout(std::vector<int64_t> shape, vk::Form
 }
 
 uint64_t scaledValueSize(const std::vector<int64_t> &shape, vk::Format format) {
-    if (format != vk::Format::eR8SfloatFpencodingFloat8E4M3ARM &&
-        format != vk::Format::eR8SfloatFpencodingFloat8E5M2ARM) {
-        throw std::runtime_error("Block-scaled tensor execution supports FP8 values");
-    }
+    const auto layout = scaledValueFileLayout(shape, format);
     uint64_t size = 1;
-    for (const auto dimension : shape) {
+    for (const auto dimension : layout.shape) {
         if (dimension <= 0 || static_cast<uint64_t>(dimension) > std::numeric_limits<uint64_t>::max() / size) {
             throw std::runtime_error("Invalid block-scaled tensor size");
         }

@@ -289,7 +289,8 @@ last dimension counts bytes; ``block_shape`` determines the scale file's shape.
 The logical tensor shape and value format stay in the resource metadata.
 
 Runtime support requires ``VK_ARM_tensors2`` with ``tensorBlockScaled``,
-FP8 values with E8M0 scales, concrete positive shapes, and ``[32]`` blocks.
+FP8, FP6, FP4, or MXINT8 values with E8M0 scales, concrete positive shapes,
+and ``[32]`` blocks.
 Scaled tensors default to ``"tiling": "LINEAR"``. Explicit optimal tiling,
 scaled alias groups and standalone Workload Library graph dispatch are unsupported.
 C++ transfers and paired JSON input/output are supported. Python transfers

@@ -136,6 +136,10 @@ void bindEnums(py::module_ &m) {
         .value("R8Float8E4M3Arm", vk::Format::eR8SfloatFpencodingFloat8E4M3ARM)
         .value("R8Float8E5M2Arm", vk::Format::eR8SfloatFpencodingFloat8E5M2ARM)
 #ifdef VK_ARM_tensors2
+        .value("Ocpmxfp32Float6E2M3Arm", vk::Format::eOcpmxfp32SfloatBlockFpencodingFloat6E2M3ARM)
+        .value("Ocpmxfp32Float6E3M2Arm", vk::Format::eOcpmxfp32SfloatBlockFpencodingFloat6E3M2ARM)
+        .value("Ocpmxfp32Float4E2M1Arm", vk::Format::eOcpmxfp32SfloatBlockFpencodingFloat4E2M1ARM)
+        .value("R8MxInt8Arm", vk::Format::eR8SfloatFpencodingMxint8ARM)
         .value("R8Float8UnsignedE8M0Arm", vk::Format::eR8UfloatFpencodingFloat8Unsignede8M0ARM)
 #endif
         ;
