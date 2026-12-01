@@ -135,11 +135,14 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
     }
 
     // Create tensor
-    vk::TensorUsageFlagsARM usageFlags = vk::TensorUsageFlagBitsARM::eShader |
-                                         vk::TensorUsageFlagBitsARM::eTransferSrc |
-                                         vk::TensorUsageFlagBitsARM::eTransferDst;
+    _usageFlags = vk::TensorUsageFlagBitsARM::eShader | vk::TensorUsageFlagBitsARM::eTransferSrc |
+                  vk::TensorUsageFlagBitsARM::eTransferDst;
     if (ctx._optionals.data_graph) {
-        usageFlags |= vk::TensorUsageFlagBitsARM::eDataGraph;
+        _usageFlags |= vk::TensorUsageFlagBitsARM::eDataGraph;
+    }
+
+    if (_memoryManager->hasImageMetadata() && _tiling == vk::TensorTilingARM::eOptimal) {
+        _usageFlags |= vk::TensorUsageFlagBitsARM::eImageAliasing;
     }
 
     auto rank = static_cast<uint32_t>(_shape.size());
@@ -191,7 +194,7 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
         stridesPtr = nullptr;
     }
 
-    vk::TensorDescriptionARM description(_tiling, _dataType, rank, _shape.data(), stridesPtr, usageFlags);
+    vk::TensorDescriptionARM description(_tiling, _dataType, rank, _shape.data(), stridesPtr, _usageFlags);
 
     vk::TensorCreateFlagsARM flags{};
     if (_descriptorBufferCaptureReplay) {

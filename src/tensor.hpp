@@ -62,6 +62,8 @@ class Tensor {
     /// \return tiling
     vk::TensorTilingARM tiling() const;
 
+    vk::TensorUsageFlagsARM usage() const { return _usageFlags; }
+
     /// \brief checks if tensor's shape has been converted from dims=[] to dims=[1]
     bool isRankConverted() const { return _rankConverted; };
 
@@ -96,6 +98,7 @@ class Tensor {
     std::vector<int64_t> _strides;
     std::shared_ptr<ResourceMemoryManager> _memoryManager{nullptr};
     vk::TensorTilingARM _tiling{vk::TensorTilingARM::eLinear};
+    vk::TensorUsageFlagsARM _usageFlags;
     vk::DeviceSize _size{0};
     uint64_t _memoryOffset{0};
     bool _rankConverted{false};

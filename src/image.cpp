@@ -233,7 +233,9 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
         usageFlags |= vk::ImageUsageFlagBits::eTensorAliasingARM;
     }
 
-    const vk::ImageCreateInfo imageCreateInfo(vk::ImageCreateFlags(), vk::ImageType::e2D, _dataType, extent,
+    const vk::ImageCreateFlags createFlags =
+        _memoryManager->isShared() ? vk::ImageCreateFlagBits::eAlias : vk::ImageCreateFlags{};
+    const vk::ImageCreateInfo imageCreateInfo(createFlags, vk::ImageType::e2D, _dataType, extent,
                                               /*mipLevels=*/_imageInfo.mips,
                                               /*arrayLayers=*/1, vk::SampleCountFlagBits::e1, _tiling, usageFlags,
                                               vk::SharingMode::eExclusive, /*queueFamilyIndices=*/{},
