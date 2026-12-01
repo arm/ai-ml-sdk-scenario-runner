@@ -1666,7 +1666,8 @@ TEST(JsonParser, BlockScaledFilesRoundtripWithoutVulkan) {
         EXPECT_EQ(loaded.blockScaling->format, vk::Format::eR8UfloatFpencodingFloat8Unsignede8M0ARM);
         writeTensorFiles(loaded, *output.dst, *output.blockScaling->dst);
         for (const auto isScale : {false, true}) {
-            const MemoryMap mapped{isScale ? *output.blockScaling->dst : *output.dst};
+            MemoryMap mapped;
+            ASSERT_FALSE(MemoryMap::open(isScale ? *output.blockScaling->dst : *output.dst, mapped));
             const auto saved = vgfutils::numpy::parse(mapped);
             const auto &bytes = isScale ? scales : values;
             EXPECT_EQ(saved.shape, (isScale ? std::vector<int64_t>{2, 1} : std::vector<int64_t>{2, bytesPerRow}));
@@ -1707,7 +1708,8 @@ TEST(JsonParser, BlockScaledFP8AllowsOtherBlockShapes) {
     const auto scales = folder.relative("scales.npy");
     writeTensorFiles(data, values, scales);
 
-    const MemoryMap mapped{scales.string()};
+    MemoryMap mapped;
+    ASSERT_FALSE(MemoryMap::open(scales, mapped));
     EXPECT_EQ(vgfutils::numpy::parse(mapped).shape, (std::vector<int64_t>{2, 2}));
 
     TensorDesc input;

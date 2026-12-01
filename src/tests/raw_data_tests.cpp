@@ -25,6 +25,6 @@ TEST(RawData, MapsOpaqueFileWithoutNumPyParsing) {
     const RawData data("binary", path.string());
     const auto &mapping = data.mapping();
     EXPECT_EQ(mapping.size(), bytes.size());
-    EXPECT_EQ(std::memcmp(mapping.ptr(), bytes.data(), bytes.size()), 0);
+    EXPECT_EQ(std::memcmp(mapping.data(), bytes.data(), bytes.size()), 0);
     EXPECT_THROW(data.numpyData(), std::runtime_error);
 }
