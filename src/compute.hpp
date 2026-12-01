@@ -159,8 +159,8 @@ class Compute {
     /// \param dataManager Data manager object to retrieve resource
     void registerFrameBoundary(const FrameBoundaryData &frameBoundaryData, const DataManager &dataManager);
 
-    vk::raii::CommandBuffer &getCommandBuffer();
-    void prepareCommandBuffer();
+    /// Queue a transition alongside the dispatch that needs it; replay uses the current image layout.
+    void registerImageLayoutTransition(const Image &image, vk::ImageLayout layout);
 
     /// \brief Collect runtime timestamp profiling data
     RuntimeProfilingData getRuntimeProfilingData() const;
@@ -197,6 +197,11 @@ class Compute {
         vk::DataGraphPipelineSessionARM session{nullptr};
         std::optional<OpticalFlowDispatchInfo> dispatchInfo;
         std::string profileName;
+    };
+
+    struct ImageTransition {
+        const Image *image;
+        vk::ImageLayout layout;
     };
 
     struct MemoryBarrier {
@@ -246,8 +251,8 @@ class Compute {
     };
 
     using Command = std::variant<BindDescriptorSet, BindPipeline, ComputeDispatch, DataGraphDispatch, GraphicsDispatch,
-                                 MemoryBarrier, PushConstants, WriteTimestamp, FrameBoundary, PushDebugMarker,
-                                 PopDebugMarker, WorkloadDispatch, VgfDispatch>;
+                                 MemoryBarrier, ImageTransition, PushConstants, WriteTimestamp, FrameBoundary,
+                                 PushDebugMarker, PopDebugMarker, WorkloadDispatch, VgfDispatch>;
 
     struct DebugMarker;
 

@@ -174,18 +174,8 @@ void Compute::_beginCommandBuffer() {
     _cmdBufferArray.back().begin(commandBufferBeginInfo);
 }
 
-void Compute::prepareCommandBuffer() {
-    if (_cmdBufferArray.empty()) {
-        _setNextCommandBuffer();
-    }
-    _beginCommandBuffer();
-}
-
-vk::raii::CommandBuffer &Compute::getCommandBuffer() {
-    if (_cmdBufferArray.empty()) {
-        throw std::runtime_error("Command buffer not initialized");
-    }
-    return _cmdBufferArray.back();
+void Compute::registerImageLayoutTransition(const Image &image, vk::ImageLayout layout) {
+    _commands.emplace_back(ImageTransition{&image, layout});
 }
 
 void Compute::_waitForFence() {
@@ -253,7 +243,16 @@ void Compute::_updateDescriptorSets(const vk::DescriptorSet &descSet, const Type
         } else {
             imageView = image.imageView();
         }
-        const vk::DescriptorImageInfo info(image.sampler(), imageView, image.getImageLayout());
+        auto layout = image.getImageLayout();
+        // A queued transition establishes the layout before this descriptor is accessed.
+        for (auto command = _commands.rbegin(); command != _commands.rend(); ++command) {
+            const auto *transition = std::get_if<ImageTransition>(&*command);
+            if (transition && transition->image == &image) {
+                layout = transition->layout;
+                break;
+            }
+        }
+        const vk::DescriptorImageInfo info(image.sampler(), imageView, layout);
         const vk::WriteDescriptorSet dwrite(descSet, static_cast<uint32_t>(binding.id), 0, 1, binding.vkDescriptorType,
                                             &info);
         _ctx.device().updateDescriptorSets(vk::ArrayProxy<vk::WriteDescriptorSet>(dwrite), {});
@@ -627,6 +626,9 @@ void Compute::_createCmdBuffer() {
             _cmdBufferArray.back().setScissor(0, scissor);
             _cmdBufferArray.back().draw(3, 1, 0, 0);
             _cmdBufferArray.back().endRendering();
+        } else if (std::holds_alternative<ImageTransition>(cmd)) {
+            const auto &transition = std::get<ImageTransition>(cmd);
+            transition.image->addTransitionLayoutCommand(_cmdBufferArray.back(), transition.layout);
         } else if (std::holds_alternative<MemoryBarrier>(cmd)) {
             auto &typedCmd = std::get<MemoryBarrier>(cmd);
             auto &memoryBarriers = _memoryBarriers[typedCmd.memoryBarrierIdx];

@@ -341,3 +341,75 @@ TEST(Scenario, RejectsUnknownTypedIds) {
     EXPECT_THROW(static_cast<void>(api->download(TensorId{1})), std::runtime_error);
     EXPECT_THROW(static_cast<void>(api->download(ImageId{0})), std::runtime_error);
 }
+
+TEST(Scenario, OptimalTensorImageAliasesAlternateAcrossDispatchesAndRepeatedRuns) {
+    auto builder = createScenarioBuilder();
+    const auto addShader = [&](const std::string &source) {
+        auto spirv = GlslCompiler::get().compile(source, ShaderStage::Compute);
+        EXPECT_TRUE(spirv.first.empty()) << spirv.first;
+        ShaderInfo info{};
+        info.debugName = "alias_increment";
+        info.entry = "main";
+        info.src = std::make_shared<const std::vector<uint32_t>>(std::move(spirv.second));
+        info.shaderType = ShaderType::SPIR_V;
+        info.stage = ShaderStage::Compute;
+        return builder->addShader(info);
+    };
+    const auto tensorShader = addShader(R"(
+        #version 450
+        #extension GL_ARM_tensors : require
+        layout(local_size_x = 1, local_size_y = 1) in;
+        layout(set = 0, binding = 0) uniform tensorARM<uint, 4> data;
+        void main() {
+            uint coords[4] = uint[](0, gl_GlobalInvocationID.y, gl_GlobalInvocationID.x, 0);
+            uint value;
+            tensorReadARM(data, coords, value);
+            tensorWriteARM(data, coords, value + 1);
+        }
+    )");
+    const auto imageShader = addShader(R"(
+        #version 450
+        layout(local_size_x = 1, local_size_y = 1) in;
+        layout(set = 0, binding = 0, r32ui) uniform uimage2D data;
+        void main() {
+            ivec2 coords = ivec2(gl_GlobalInvocationID.xy);
+            imageStore(data, coords, imageLoad(data, coords) + uvec4(1));
+        }
+    )");
+    TensorInfo tensorInfo{"alias_tensor", {1, 2, 64, 1}, vk::Format::eR32Uint};
+    tensorInfo.tiling = Tiling::Optimal;
+    const auto tensorId = builder->addTensor(tensorInfo);
+    ImageInfo imageInfo{};
+    imageInfo.debugName = "alias_image";
+    imageInfo.shape = {1, 64, 2, 1};
+    imageInfo.format = imageInfo.targetFormat = vk::Format::eR32Uint;
+    imageInfo.tiling = Tiling::Optimal;
+    imageInfo.isStorage = true;
+    imageInfo.mips = 1;
+    const auto imageId = builder->addImage(imageInfo);
+    const auto group = builder->createMemoryGroup();
+    builder->addResourceToMemoryGroup(group, tensorId);
+    builder->addResourceToMemoryGroup(group, imageId);
+    for (const bool useImage : {false, true, false}) {
+        DispatchComputeData dispatch{useImage ? imageShader : tensorShader};
+        dispatch.bindings = {{0, 0, useImage ? MemoryResourceId{imageId} : MemoryResourceId{tensorId}, std::nullopt,
+                              useImage ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eTensorARM}};
+        dispatch.computeDispatch.gwcx = 64;
+        dispatch.computeDispatch.gwcy = 2;
+        builder->addDispatchCompute(std::move(dispatch));
+    }
+    auto scenario = builder->build(ScenarioOptions{});
+    std::vector<uint32_t> values(128, 7);
+    auto payload = asBytes(values);
+    scenario->upload(tensorId, {payload.data(), payload.size(), tensorInfo.shape, tensorInfo.format});
+    EXPECT_EQ(scenario->download(imageId).data, payload);
+    for (unsigned run = 0; run < 2; ++run) {
+        scenario->run();
+        for (auto &value : values) {
+            value += 3;
+        }
+        payload = asBytes(values);
+        EXPECT_EQ(scenario->download(tensorId).data, payload);
+        EXPECT_EQ(scenario->download(imageId).data, payload);
+    }
+}

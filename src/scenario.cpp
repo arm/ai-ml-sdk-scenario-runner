@@ -39,7 +39,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace mlsdk::scenariorunner {
@@ -100,8 +99,9 @@ class ScenarioImpl final : public Scenario {
     void saveProfilingData(int iteration, int repeatCount, bool dryRun);
     void saveResults(bool dryRun);
     void resetForNextRun();
-    bool hasAliasedOptimalTensors() const;
-    void handleAliasedLayoutTransitions();
+    void registerAliasedImageLayoutTransition(ImageId id);
+    void registerAliasedLayoutTransitions(const std::vector<TypedBinding> &bindings);
+    void transitionTensorAliases(TensorId id) const;
     const ShaderInfo &getShader(ShaderId id) const;
     const ShaderInfo *findSubstitutionShader(const std::vector<ResolvedShaderSubstitution> &shaderSubstitutions,
                                              const std::string &moduleName) const;
@@ -336,6 +336,7 @@ void ScenarioImpl::upload(TensorId id, const TensorDataView &data) {
     if (!_dataManager.hasTensor(id)) {
         throw std::runtime_error("Scenario::upload: Tensor resource not found.");
     }
+    transitionTensorAliases(id);
     _dataManager.getTensor(id).upload(_ctx, data);
 }
 
@@ -357,6 +358,7 @@ TensorData ScenarioImpl::download(TensorId id) const {
     if (!_dataManager.hasTensor(id)) {
         throw std::runtime_error("Scenario::download: Tensor resource not found.");
     }
+    transitionTensorAliases(id);
     return _dataManager.getTensor(id).download(_ctx);
 }
 
@@ -401,10 +403,6 @@ void ScenarioImpl::runIteration(int iteration, int repeatCount, bool dryRun) {
     }
 
     if (!dryRun) {
-        if (hasAliasedOptimalTensors()) {
-            _compute.prepareCommandBuffer();
-            handleAliasedLayoutTransitions();
-        }
         _compute.submitAndWaitOnFence(_perfCounters, iteration);
     }
     saveProfilingData(iteration, repeatCount, dryRun);
@@ -416,14 +414,7 @@ void ScenarioImpl::runIteration(int iteration, int repeatCount, bool dryRun) {
     }
 }
 
-void ScenarioImpl::resetForNextRun() {
-    _compute.reset();
-    for (const auto &[id, info] : _resources.images()) {
-        if (info.tiling == Tiling::Optimal) {
-            _dataManager.getImageMut(id).resetLayout();
-        }
-    }
-}
+void ScenarioImpl::resetForNextRun() { _compute.reset(); }
 
 void ScenarioImpl::createRuntimeResources() {
     for (const auto &[id, info] : _resources.buffers()) {
@@ -501,7 +492,7 @@ void ScenarioImpl::initializeResourceData() {
     // VGF intermediates and builder images may have no initialization data.
     // Establish their layout before pipeline creation and descriptor updates.
     for (const auto &entry : _resources.images()) {
-        auto &image = _dataManager.getImageMut(entry.id);
+        const auto &image = _dataManager.getImage(entry.id);
         if (image.getImageLayout() == vk::ImageLayout::eUndefined) {
             image.transitionLayout(_ctx, vk::ImageLayout::eGeneral);
         }
@@ -574,6 +565,31 @@ void ScenarioImpl::setupResources() {
     for (const auto &entry : _resources.tensors()) {
         const auto id = entry.id;
         _dataManager.getTensorMut(id).setup(_ctx, _groupManager.getMemoryManager(id));
+    }
+
+    // Validation pass: ensure all resources in a group have the same tiling type
+    for ([[maybe_unused]] const auto &[_, resources] : _groupManager.getGroups()) {
+        bool allLinear = true;
+        bool allOptimal = true;
+        for (const auto &resource : resources) {
+            if (const auto *tensor = std::get_if<TensorId>(&resource)) {
+                if (_dataManager.getTensor(*tensor).tiling() == vk::TensorTilingARM::eLinear) {
+                    allOptimal = false;
+                } else {
+                    allLinear = false;
+                }
+            } else if (const auto *image = std::get_if<ImageId>(&resource)) {
+                if (_dataManager.getImage(*image).tiling() == vk::ImageTiling::eLinear) {
+                    allOptimal = false;
+                } else {
+                    allLinear = false;
+                }
+            }
+        }
+
+        if (!allLinear && !allOptimal) {
+            throw std::runtime_error("Aliased resources must have identical tiling.");
+        }
     }
 
     createRuntimeBarriers();
@@ -676,115 +692,40 @@ void ScenarioImpl::setupRuntimeCommands() {
     }
 }
 
-bool ScenarioImpl::hasAliasedOptimalTensors() const {
-    // If any tensors in any memgroup have optimal tiling
-    for ([[maybe_unused]] const auto &[_, resources] : _groupManager.getGroups()) {
-        if (resources.size() <= 1) {
-            continue;
-        }
-        for (const auto &resource : resources) {
-            const auto *tensor = std::get_if<TensorId>(&resource);
-            if (tensor != nullptr && _resources.get(*tensor).tiling == Tiling::Optimal) {
-                return true;
+void ScenarioImpl::transitionTensorAliases(TensorId id) const {
+    if (_dataManager.getTensor(id).tiling() != vk::TensorTilingARM::eOptimal) {
+        return;
+    }
+    if (const auto group = _groupManager.getGroupForResource(id)) {
+        for (const auto &peer : _groupManager.getResourcesInGroup(*group)) {
+            if (const auto *image = std::get_if<ImageId>(&peer)) {
+                _dataManager.getImage(*image).transitionLayout(_ctx, vk::ImageLayout::eTensorAliasingARM);
             }
         }
     }
-    return false;
 }
 
-void ScenarioImpl::handleAliasedLayoutTransitions() {
-
-    // Validation pass: ensure all resources in a group have the same tiling type
-    for ([[maybe_unused]] const auto &[_, resources] : _groupManager.getGroups()) {
-        bool allLinear = true;
-        bool allOptimal = true;
-        for (const auto &resource : resources) {
-            if (const auto *tensor = std::get_if<TensorId>(&resource)) {
-                if (_resources.get(*tensor).tiling == Tiling::Linear) {
-                    allOptimal = false;
-                } else {
-                    allLinear = false;
-                }
-            } else if (const auto *image = std::get_if<ImageId>(&resource)) {
-                const auto tiling =
-                    _resources.get(*image).tiling.value_or(resources.size() > 1 ? Tiling::Linear : Tiling::Optimal);
-                if (tiling == Tiling::Linear) {
-                    allOptimal = false;
-                } else {
-                    allLinear = false;
-                }
-            }
-        }
-
-        assert(!(allLinear && allOptimal));
-        if (!allLinear && !allOptimal) {
-            throw std::runtime_error("Aliased resources must have identical tiling.");
-        }
+void ScenarioImpl::registerAliasedImageLayoutTransition(ImageId id) {
+    const auto &image = _dataManager.getImage(id);
+    if (_groupManager.isAliased(id) && image.tiling() == vk::ImageTiling::eOptimal) {
+        _compute.registerImageLayoutTransition(image, vk::ImageLayout::eGeneral);
     }
+}
 
-    std::unordered_set<MemoryResourceId> usedResources;
-    const auto addBindings = [&](const std::vector<TypedBinding> &bindings) {
-        for (const auto &binding : bindings) {
-            usedResources.insert(binding.resource);
-        }
-    };
-    const auto addCommandBindings = Overloaded{
-        [&](const DispatchComputeData &dispatch) { addBindings(dispatch.bindings); },
-        [&](const DispatchVgfData &dispatch) { addBindings(dispatch.bindings); },
-        [&](const DispatchDataGraphBinaryData &dispatch) { addBindings(dispatch.bindings); },
-        [&](const DispatchDataGraphData &dispatch) { addBindings(dispatch.bindings); },
-        [&](const DispatchFragmentData &dispatch) { addBindings(dispatch.bindings); },
-        [&](const DispatchOpticalFlowData &dispatch) {
-            usedResources.insert(dispatch.searchImage.resource);
-            usedResources.insert(dispatch.templateImage.resource);
-            usedResources.insert(dispatch.outputImage.resource);
-            if (dispatch.hintMotionVectors) {
-                usedResources.insert(dispatch.hintMotionVectors->resource);
-            }
-            if (dispatch.outputCost) {
-                usedResources.insert(dispatch.outputCost->resource);
-            }
-        },
-        [](const PipelineBarrierData &) {},
-        [](const FrameBoundaryData &) {},
-    };
-    for (const auto &command : _commands) {
-        std::visit(addCommandBindings, command);
-    }
-
-    for ([[maybe_unused]] const auto &[_, resources] : _groupManager.getGroups()) {
-        if (resources.size() <= 1) {
-            continue;
-        }
-
-        for (const auto &resource : resources) {
-            if (usedResources.count(resource) == 0) {
+void ScenarioImpl::registerAliasedLayoutTransitions(const std::vector<TypedBinding> &bindings) {
+    for (const auto &binding : bindings) {
+        if (const auto *image = std::get_if<ImageId>(&binding.resource)) {
+            registerAliasedImageLayoutTransition(*image);
+        } else if (const auto *tensor = std::get_if<TensorId>(&binding.resource)) {
+            if (_dataManager.getTensor(*tensor).tiling() != vk::TensorTilingARM::eOptimal) {
                 continue;
             }
-            if (const auto *tensor = std::get_if<TensorId>(&resource)) {
-                if (_resources.get(*tensor).tiling != Tiling::Optimal) {
-                    continue;
-                }
-                for (const auto &alias : resources) {
-                    if (const auto *imageId = std::get_if<ImageId>(&alias)) {
-                        auto &image = _dataManager.getImageMut(*imageId);
-                        if (image.getImageLayout() != vk::ImageLayout::eTensorAliasingARM) {
-                            image.addTransitionLayoutCommand(_compute.getCommandBuffer(),
-                                                             vk::ImageLayout::eTensorAliasingARM);
-                        }
+            if (const auto group = _groupManager.getGroupForResource(*tensor)) {
+                for (const auto &peer : _groupManager.getResourcesInGroup(*group)) {
+                    if (const auto *peerImage = std::get_if<ImageId>(&peer)) {
+                        _compute.registerImageLayoutTransition(_dataManager.getImage(*peerImage),
+                                                               vk::ImageLayout::eTensorAliasingARM);
                     }
-                }
-            } else if (const auto *imageId = std::get_if<ImageId>(&resource)) {
-                const auto &imageInfo = _resources.get(*imageId);
-                if (imageInfo.tiling != Tiling::Optimal) {
-                    continue;
-                }
-                auto &image = _dataManager.getImageMut(*imageId);
-                const auto targetLayout = imageInfo.isSampled && !imageInfo.isStorage
-                                              ? vk::ImageLayout::eShaderReadOnlyOptimal
-                                              : vk::ImageLayout::eGeneral;
-                if (image.getImageLayout() != targetLayout) {
-                    image.addTransitionLayoutCommand(_compute.getCommandBuffer(), targetLayout);
                 }
             }
         }
@@ -792,6 +733,7 @@ void ScenarioImpl::handleAliasedLayoutTransitions() {
 }
 
 void ScenarioImpl::createComputePipeline(const DispatchComputeData &dispatchCompute, uint32_t &nQueries) {
+    registerAliasedLayoutTransitions(dispatchCompute.bindings);
     const auto &shaderInfo = getShader(dispatchCompute.shader);
     const auto options = workloadSessionOptions();
 
@@ -816,6 +758,7 @@ void ScenarioImpl::createComputePipeline(const DispatchComputeData &dispatchComp
 }
 
 void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries) {
+    registerAliasedLayoutTransitions(dispatchFragment.bindings);
     const auto &vertexShaderInfo = getShader(dispatchFragment.vertexShader);
     const auto &fragmentShaderInfo = getShader(dispatchFragment.fragmentShader);
     if (vertexShaderInfo.stage != ShaderStage::Vertex) {
@@ -864,8 +807,9 @@ void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFr
         GraphicsDispatchAttachment attachment{};
         attachment.view =
             attachmentSpec.lod.has_value() ? colorImage.imageView(attachmentSpec.lod.value()) : colorImage.imageView();
+        registerAliasedImageLayoutTransition(attachmentSpec.resource);
         attachment.image = colorImage.image();
-        attachment.layout = colorImage.getImageLayout();
+        attachment.layout = vk::ImageLayout::eGeneral;
         attachmentInfos.push_back(attachment);
     }
 
@@ -906,6 +850,7 @@ void ScenarioImpl::createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_
 
 void ScenarioImpl::createDataGraphBinaryPipeline(const DispatchDataGraphBinaryData &dispatchDataGraphBinary,
                                                  uint32_t &nQueries) {
+    registerAliasedLayoutTransitions(dispatchDataGraphBinary.bindings);
     if (!_ctx._optionals.data_graph_binaries) {
         throw std::runtime_error("dispatch_data_graph_binary requires VK_ARM_data_graph_binaries");
     }
@@ -929,6 +874,7 @@ void ScenarioImpl::createDataGraphBinaryPipeline(const DispatchDataGraphBinaryDa
 }
 
 void ScenarioImpl::createDataGraphPipeline(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries) {
+    registerAliasedLayoutTransitions(dispatchDataGraph.bindings);
     const auto &shaderInfo = getShader(dispatchDataGraph.graphShader);
     const auto options = workloadSessionOptions();
 
@@ -973,6 +919,7 @@ void ScenarioImpl::createOpticalFlowPipeline(const DispatchOpticalFlowData &disp
     if (dispatchOpticalFlow.outputCost.has_value()) {
         bindings.emplace_back(dispatchOpticalFlow.outputCost.value());
     }
+    registerAliasedLayoutTransitions(bindings);
     _compute.createPipeline(args, _dataManager, dispatchOpticalFlow.searchImage, dispatchOpticalFlow.templateImage,
                             dispatchOpticalFlow.outputImage, dispatchOpticalFlow.hintMotionVectors,
                             dispatchOpticalFlow.outputCost, perfLevel, gridSize, dispatchOpticalFlow.width,
@@ -996,6 +943,7 @@ void ScenarioImpl::createOpticalFlowPipeline(const DispatchOpticalFlowData &disp
 void ScenarioImpl::createPipeline(const uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
                                   const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
                                   const ExternalDataGraphBinary *binaryData, uint32_t &nQueries) {
+    registerAliasedLayoutTransitions(sequenceBindings);
     const auto profileName = dispatchVgf.debugName + '/' + vgfView.getSegmentName(segmentIndex);
     const Compute::PipelineCreateArguments args{
         profileName, sequenceBindings, binaryData == nullptr ? _pipelineCache : std::shared_ptr<PipelineCache>{}};
@@ -1115,7 +1063,10 @@ void ScenarioImpl::saveResults(bool dryRun) {
         for (const auto &output : _outputs) {
             std::visit(Overloaded{
                            [&](const BufferId id) { _dataManager.getBuffer(id).store(_ctx, output.destination); },
-                           [&](const TensorId id) { _dataManager.getTensor(id).store(_ctx, output.destination); },
+                           [&](const TensorId id) {
+                               transitionTensorAliases(id);
+                               _dataManager.getTensor(id).store(_ctx, output.destination);
+                           },
                            [&](const ImageId id) { _dataManager.getImageMut(id).store(_ctx, output.destination); },
                            [&](const auto) {
                                throw std::runtime_error("Output destination is not supported for resource " +

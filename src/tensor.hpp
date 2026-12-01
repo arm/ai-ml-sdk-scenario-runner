@@ -104,7 +104,10 @@ class Tensor {
     bool _rankConverted{false};
     bool _descriptorBufferCaptureReplay{false};
 
+    Tensor createStagingTensor(const Context &ctx) const;
+    void uploadLinearData(const Context &ctx, const void *data, size_t size) const;
     std::vector<std::byte> getTensorData(const Context &ctx) const;
+    std::vector<std::byte> getLinearTensorData(const Context &ctx) const;
 };
 
 } // namespace mlsdk::scenariorunner

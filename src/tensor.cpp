@@ -116,6 +116,25 @@ TensorData readTensorFile(const std::filesystem::path &path, vk::Format format) 
     return tensorData;
 }
 
+void copyTensor(const Context &ctx, vk::TensorARM source, vk::TensorARM destination, uint32_t rank) {
+    auto pool = ctx.device().createCommandPool({{}, ctx.familyQueueIdx()});
+    auto commands = ctx.device().allocateCommandBuffers({*pool, vk::CommandBufferLevel::ePrimary, 1});
+    auto &command = commands.front();
+    command.begin({vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    const auto access = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+    const vk::MemoryBarrier2 barrier{vk::PipelineStageFlagBits2::eAllCommands, access,
+                                     vk::PipelineStageFlagBits2::eAllCommands, access};
+    command.pipelineBarrier2(vk::DependencyInfo({}, barrier));
+    const vk::TensorCopyARM region{rank};
+    command.copyTensorARM({source, destination, 1, &region});
+    command.pipelineBarrier2(vk::DependencyInfo({}, barrier));
+    command.end();
+    auto fence = ctx.device().createFence({});
+    ctx.device().getQueue(ctx.familyQueueIdx(), 0).submit(vk::SubmitInfo({}, {}, *command), *fence);
+    if (ctx.device().waitForFences({*fence}, true, WAIT_FOR_FENCE_TIMEOUT) != vk::Result::eSuccess) {
+        throw std::runtime_error("Error while waiting for tensor copy fence.");
+    }
+}
 } // namespace
 
 Tensor::Tensor(TensorInfo tensorInfo)
@@ -283,7 +302,20 @@ void Tensor::upload(const Context &ctx, const TensorDataView &data) const {
         throw std::runtime_error("Tensor::upload: size does not match logical data size");
     }
 
-    fill(data.data, data.size);
+    if (_tiling == vk::TensorTilingARM::eOptimal) {
+        Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType});
+        staging.setup(ctx);
+        staging.allocateMemory(ctx);
+        staging.uploadLinearData(ctx, data.data, data.size);
+        copyTensor(ctx, staging.tensor(), tensor(), static_cast<uint32_t>(_shape.size()));
+        return;
+    }
+
+    uploadLinearData(ctx, data.data, data.size);
+}
+
+void Tensor::uploadLinearData(const Context &ctx, const void *data, size_t size) const {
+    fill(data, size);
     _memoryManager->uploadData(ctx, _memoryManager->getSubresourceOffset() + _memoryOffset, _size);
 }
 
@@ -298,6 +330,18 @@ TensorData Tensor::download(const Context &ctx) const {
 }
 
 std::vector<std::byte> Tensor::getTensorData(const Context &ctx) const {
+    if (_tiling == vk::TensorTilingARM::eOptimal) {
+        Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType});
+        staging.setup(ctx);
+        staging.allocateMemory(ctx);
+        copyTensor(ctx, tensor(), staging.tensor(), static_cast<uint32_t>(_shape.size()));
+        return staging.getLinearTensorData(ctx);
+    }
+
+    return getLinearTensorData(ctx);
+}
+
+std::vector<std::byte> Tensor::getLinearTensorData(const Context &ctx) const {
     _memoryManager->downloadData(ctx, _memoryManager->getSubresourceOffset() + _memoryOffset, _size);
 
     const ScopeExit<void()> onScopeExitRun([&]() { _memoryManager->unmapStagingBufferMemory(); });

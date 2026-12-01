@@ -530,7 +530,6 @@ Pipeline::Pipeline(const CommonArguments &args, const DataManager &dataManager, 
         if (imageId == nullptr || !dataManager.hasImage(*imageId)) {
             throw std::runtime_error("Optical flow pipeline expects image resources for all bindings");
         }
-        const auto layout = dataManager.getImage(*imageId).getImageLayout();
 
         vk::DataGraphPipelineSingleNodeConnectionARM conn{};
         conn.setSet(static_cast<uint32_t>(binding.set));
@@ -539,7 +538,7 @@ Pipeline::Pipeline(const CommonArguments &args, const DataManager &dataManager, 
         connections.emplace_back(conn);
 
         vk::DataGraphPipelineResourceInfoImageLayoutARM imgInfo{};
-        imgInfo.setLayout(layout);
+        imgInfo.setLayout(vk::ImageLayout::eGeneral);
         resourceImageInfos.emplace_back(imgInfo);
 
         vk::DataGraphPipelineResourceInfoARM resInfo{};
