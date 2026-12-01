@@ -81,6 +81,8 @@
   template-to-search displacement in input-image pixels.
 - Fixed graph session memory profiling to report the total size of all session
   allocations.
+- Fixed CPU performance reports for reused scenarios to include setup counters
+  and only the iterations and result-saving work from the current run.
 
 ### Build, Packaging & Dependencies
 
