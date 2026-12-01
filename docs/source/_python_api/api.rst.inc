@@ -445,7 +445,7 @@
    .. py:property:: TensorInfo.tiling
       :module: scenario_runner_py
 
-      :type: Tiling
+      :type: Tiling | None
 
 
       Writable.
@@ -3007,7 +3007,7 @@
 
    Register a tensor and return its ID.
 
-   ``2. add_tensor(self: scenario_runner_py.ScenarioBuilder, shape: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], format: scenario_runner_py.Format, *, debug_name: str = '', sparsity_dimension: typing.SupportsInt | typing.SupportsIndex = -1, descriptor_buffer_capture_replay: bool = False, tiling: scenario_runner_py.Tiling = <Tiling.Linear: 1>, memory_offset: typing.SupportsInt | typing.SupportsIndex = 0) -> scenario_runner_py.TensorId``
+   ``2. add_tensor(self: scenario_runner_py.ScenarioBuilder, shape: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], format: scenario_runner_py.Format, *, debug_name: str = '', sparsity_dimension: typing.SupportsInt | typing.SupportsIndex = -1, descriptor_buffer_capture_replay: bool = False, tiling: scenario_runner_py.Tiling | None = None, memory_offset: typing.SupportsInt | typing.SupportsIndex = 0) -> scenario_runner_py.TensorId``
 
    Register a tensor and return its ID.
 

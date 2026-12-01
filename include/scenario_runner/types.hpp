@@ -144,8 +144,8 @@ struct TensorInfo {
     int64_t sparsityDimension{-1};
     /// Enable descriptor-buffer capture and replay for this tensor.
     bool descriptorBufferCaptureReplay{false};
-    /// Memory organization used by the tensor.
-    Tiling tiling{Tiling::Linear};
+    /// Requested memory tiling; Unknown selects optimal, or linear when aliasing a buffer.
+    Tiling tiling{Tiling::Unknown};
     /// Byte offset within an aliased memory allocation.
     uint64_t memoryOffset{};
 #ifdef VK_ARM_tensors2
@@ -200,7 +200,7 @@ struct ImageInfo {
     bool isStorage{false};
     /// Allow the image to be used as a color attachment.
     bool isColorAttachment{false};
-    /// Requested memory tiling, or no value to let Scenario Runner choose.
+    /// Requested memory tiling, optimal by default or linear if the image aliases a buffer
     std::optional<Tiling> tiling;
     /// Byte offset within an aliased memory allocation.
     uint64_t memoryOffset{};

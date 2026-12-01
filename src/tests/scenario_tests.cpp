@@ -18,11 +18,14 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "vgf-utils/temp_folder.hpp"
+#include "vgf/encoder.hpp"
+#include "vgf/vulkan_helpers.generated.hpp"
 
 using namespace mlsdk::scenariorunner;
 
@@ -342,7 +345,7 @@ TEST(Scenario, RejectsUnknownTypedIds) {
     EXPECT_THROW(static_cast<void>(api->download(ImageId{0})), std::runtime_error);
 }
 
-TEST(Scenario, OptimalTensorImageAliasesAlternateAcrossDispatchesAndRepeatedRuns) {
+TEST(Scenario, DefaultTensorImageAliasesAlternateAcrossDispatchesAndRepeatedRuns) {
     auto builder = createScenarioBuilder();
     const auto addShader = [&](const std::string &source) {
         auto spirv = GlslCompiler::get().compile(source, ShaderStage::Compute);
@@ -377,13 +380,12 @@ TEST(Scenario, OptimalTensorImageAliasesAlternateAcrossDispatchesAndRepeatedRuns
         }
     )");
     TensorInfo tensorInfo{"alias_tensor", {1, 2, 64, 1}, vk::Format::eR32Uint};
-    tensorInfo.tiling = Tiling::Optimal;
+    EXPECT_EQ(tensorInfo.tiling, Tiling::Unknown);
     const auto tensorId = builder->addTensor(tensorInfo);
     ImageInfo imageInfo{};
     imageInfo.debugName = "alias_image";
     imageInfo.shape = {1, 64, 2, 1};
     imageInfo.format = imageInfo.targetFormat = vk::Format::eR32Uint;
-    imageInfo.tiling = Tiling::Optimal;
     imageInfo.isStorage = true;
     imageInfo.mips = 1;
     const auto imageId = builder->addImage(imageInfo);
@@ -411,5 +413,238 @@ TEST(Scenario, OptimalTensorImageAliasesAlternateAcrossDispatchesAndRepeatedRuns
         payload = asBytes(values);
         EXPECT_EQ(scenario->download(tensorId).data, payload);
         EXPECT_EQ(scenario->download(imageId).data, payload);
+    }
+}
+
+TEST(ScenarioBuilder, BufferAliasesRejectExplicitOptimalTiling) {
+    for (const bool imagePeer : {false, true}) {
+        SCOPED_TRACE(imagePeer);
+        auto builder = createScenarioBuilder();
+        const auto buffer = builder->addBuffer(BufferInfo{"buffer", 512});
+        const auto group = builder->createMemoryGroup();
+        builder->addResourceToMemoryGroup(group, buffer);
+        if (imagePeer) {
+            ImageInfo info{};
+            info.debugName = "alias_peer";
+            info.shape = {1, 64, 2, 1};
+            info.format = info.targetFormat = vk::Format::eR32Uint;
+            info.mips = 1;
+            info.isStorage = true;
+            info.tiling = Tiling::Optimal;
+            builder->addResourceToMemoryGroup(group, builder->addImage(info));
+        } else {
+            TensorInfo info{"alias_peer", {1, 2, 64, 1}, vk::Format::eR32Uint};
+            info.tiling = Tiling::Optimal;
+            builder->addResourceToMemoryGroup(group, builder->addTensor(info));
+        }
+        try {
+            builder->build(ScenarioOptions{});
+            FAIL() << "Expected explicit optimal buffer alias tiling to be rejected";
+        } catch (const std::runtime_error &error) {
+            EXPECT_EQ(std::string{error.what()}, "Resource 'alias_peer' in memory group 0 aliases a buffer and "
+                                                 "requires Linear tiling; explicit non-Linear tiling is unsupported.");
+        }
+    }
+}
+
+TEST(ScenarioJsonFactory, BufferAliasesResolveAutomaticTilingAndRespectExplicitTiling) {
+    for (const std::string kind : {"tensor", "image"}) {
+        for (const std::string tiling : {"", "LINEAR", "OPTIMAL"}) {
+            SCOPED_TRACE(::testing::Message() << kind << ": " << tiling);
+            const std::string tilingField = tiling.empty() ? "" : R"(,"tiling":")" + tiling + "\"";
+            const std::string dims = kind == "image" ? "[1,64,2,1]" : "[1,2,64,1]";
+            std::string json = R"({"commands":[],"resources":[
+                {"buffer":{"uid":"buffer","size":512,"shader_access":"readwrite","memory_group":{"id":"alias"}}},
+                {")";
+            json += kind;
+            json += R"(":{"uid":"alias_peer","dims":)";
+            json += dims;
+            json += R"(,"format":"VK_FORMAT_R32_UINT",
+                "shader_access":"readwrite","memory_group":{"id":"alias"})";
+            json += tilingField;
+            json += "}}]}";
+            if (tiling == "OPTIMAL") {
+                EXPECT_THROW(makeScenarioFromJson(json), std::runtime_error);
+                continue;
+            }
+            EXPECT_NO_THROW(makeScenarioFromJson(json));
+        }
+    }
+}
+
+TEST(ScenarioBuilder, AutomaticAndLinearBufferImageTensorAliasesPreserveTransfers) {
+    for (const auto tiling : {std::optional<Tiling>{}, std::optional<Tiling>{Tiling::Linear}}) {
+        SCOPED_TRACE(tiling.has_value());
+        auto builder = createScenarioBuilder();
+        const auto buffer = builder->addBuffer(BufferInfo{"alias_buffer", 512});
+        TensorInfo tensorInfo{"alias_tensor", {1, 2, 64, 1}, vk::Format::eR32Uint};
+        tensorInfo.tiling = tiling.value_or(Tiling::Unknown);
+        const auto tensor = builder->addTensor(tensorInfo);
+        ImageInfo imageInfo{};
+        imageInfo.debugName = "alias_image";
+        imageInfo.shape = {1, 64, 2, 1};
+        imageInfo.format = imageInfo.targetFormat = vk::Format::eR32Uint;
+        imageInfo.mips = 1;
+        imageInfo.isStorage = true;
+        imageInfo.tiling = tiling;
+        const auto image = builder->addImage(imageInfo);
+        const auto group = builder->createMemoryGroup();
+        builder->addResourceToMemoryGroup(group, buffer);
+        builder->addResourceToMemoryGroup(group, tensor);
+        builder->addResourceToMemoryGroup(group, image);
+        auto scenario = builder->build(ScenarioOptions{});
+        std::vector<uint32_t> values(128);
+        for (uint32_t i = 0; i < values.size(); ++i) {
+            values[i] = i;
+        }
+        auto payload = asBytes(values);
+        scenario->upload(buffer, {payload.data(), payload.size()});
+        scenario->run();
+        EXPECT_EQ(scenario->download(tensor).data, payload);
+        EXPECT_EQ(scenario->download(image).data, payload);
+
+        for (auto &value : values) {
+            value += 100;
+        }
+        payload = asBytes(values);
+        scenario->upload(tensor, {payload.data(), payload.size(), tensorInfo.shape, tensorInfo.format});
+        EXPECT_EQ(scenario->download(buffer).data, payload);
+        EXPECT_EQ(scenario->download(image).data, payload);
+
+        for (auto &value : values) {
+            value += 100;
+        }
+        payload = asBytes(values);
+        scenario->upload(image, {payload.data(), payload.size(), imageInfo.shape, imageInfo.format});
+        EXPECT_EQ(scenario->download(buffer).data, payload);
+        EXPECT_EQ(scenario->download(tensor).data, payload);
+    }
+}
+
+TEST(ScenarioBuilder, VgfBufferAliasesResolveCallerAndIntermediateTilings) {
+    namespace vgf = mlsdk::vgflib;
+    const auto compile = [](const std::string &source) {
+        auto result = GlslCompiler::get().compile(source, ShaderStage::Compute);
+        EXPECT_TRUE(result.first.empty()) << result.first;
+        return result.second;
+    };
+    const auto writerCode = compile(R"(
+        #version 450
+        layout(local_size_x = 1) in;
+        layout(binding = 0) buffer Data { uint values[]; };
+        void main() {
+            uint index = gl_GlobalInvocationID.y * 64 + gl_GlobalInvocationID.x;
+            values[index] = index + 5;
+        }
+    )");
+    for (const bool imagePeer : {false, true}) {
+        for (const bool intermediateBuffer : {false, true}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "image=" << imagePeer << ", intermediateBuffer=" << intermediateBuffer);
+            const auto readerCode = compile(imagePeer ? R"(
+                #version 450
+                layout(local_size_x = 1) in;
+                layout(binding = 1, r32ui) uniform readonly uimage2D peer;
+                layout(binding = 2) buffer Output { uint values[]; };
+                void main() {
+                    uvec2 xy = gl_GlobalInvocationID.xy;
+                    values[xy.y * 64 + xy.x] = imageLoad(peer, ivec2(xy)).x;
+                }
+            )"
+                                                      : R"(
+                #version 450
+                #extension GL_ARM_tensors : require
+                layout(local_size_x = 1) in;
+                layout(binding = 1) uniform tensorARM<uint, 4> peer;
+                layout(binding = 2) buffer Output { uint values[]; };
+                void main() {
+                    uvec2 xy = gl_GlobalInvocationID.xy;
+                    uint coords[4] = uint[](0, xy.y, xy.x, 0);
+                    uint value;
+                    tensorReadARM(peer, coords, value);
+                    values[xy.y * 64 + xy.x] = value;
+                }
+            )");
+            TempFolder folder("vgf_buffer_alias_tiling");
+            auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+            const auto writer = encoder->AddModule(vgf::ModuleType::COMPUTE, "writer", "main", writerCode);
+            const auto reader = encoder->AddModule(vgf::ModuleType::COMPUTE, "reader", "main", readerCode);
+            const auto format = vgf::ToFormatType(VK_FORMAT_R32_UINT);
+            const auto bufferType = vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+            const auto peerType =
+                vgf::ToDescriptorType(imagePeer ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_TENSOR_ARM);
+            const std::vector<int64_t> shape{1, 2, 64, 1};
+            // Register the peer first so selection cannot depend on declaration order.
+            const auto peer = intermediateBuffer ? encoder->AddOutputResource(peerType, format, shape, {})
+                                                 : encoder->AddIntermediateResource(peerType, format, shape, {});
+            const auto buffer = intermediateBuffer ? encoder->AddIntermediateResource(bufferType, format, shape, {})
+                                                   : encoder->AddInputResource(bufferType, format, shape, {});
+            const auto output = encoder->AddOutputResource(bufferType, format, shape, {});
+            encoder->SetAliasGroup(buffer, 17);
+            encoder->SetAliasGroup(peer, 17);
+            const auto bufferBinding = encoder->AddBindingSlot(0, buffer);
+            const auto peerBinding = encoder->AddBindingSlot(1, peer);
+            const auto outputBinding = encoder->AddBindingSlot(2, output);
+            std::vector<vgf::BindingSlotRef> inputs;
+            std::vector<std::string> inputNames;
+            std::vector<vgf::BindingSlotRef> outputs{outputBinding};
+            std::vector<std::string> outputNames{"output"};
+            if (intermediateBuffer) {
+                outputs.push_back(peerBinding);
+                outputNames.emplace_back("peer");
+            } else {
+                inputs.push_back(bufferBinding);
+                inputNames.emplace_back("buffer");
+            }
+            encoder->AddModelSequenceInputsOutputs(inputs, inputNames, outputs, outputNames);
+            const std::vector<vgf::GraphConstantBindingRef> constants;
+            encoder->AddSegmentInfo(writer, "write", {encoder->AddDescriptorSetInfo({bufferBinding})}, {},
+                                    {bufferBinding}, constants, {64, 2, 1});
+            encoder->AddSegmentInfo(reader, "read", {encoder->AddDescriptorSetInfo({peerBinding, outputBinding})},
+                                    {peerBinding}, {outputBinding}, constants, {64, 2, 1});
+            encoder->Finish();
+            const auto path = folder.relative("aliases.vgf").string();
+            {
+                std::ofstream stream(path, std::ios::binary);
+                ASSERT_TRUE(encoder->WriteTo(stream));
+            }
+            auto builder = createScenarioBuilder();
+            VgfInfo vgfInfo{};
+            vgfInfo.debugName = "aliases";
+            vgfInfo.src = loadVgfView(path);
+            DispatchVgfData dispatch{builder->addVgf(vgfInfo)};
+            const auto result = builder->addBuffer(BufferInfo{"result", 512});
+            dispatch.bindings.push_back({0, 2, result, std::nullopt, vk::DescriptorType::eStorageBuffer});
+            if (intermediateBuffer) {
+                const auto peerId = [&]() -> MemoryResourceId {
+                    if (imagePeer) {
+                        ImageInfo info{};
+                        info.debugName = "external_image";
+                        info.shape = {1, 64, 2, 1};
+                        info.format = info.targetFormat = vk::Format::eR32Uint;
+                        info.mips = 1;
+                        info.isStorage = true;
+                        return builder->addImage(info);
+                    }
+                    return builder->addTensor(TensorInfo{"external_tensor", shape, vk::Format::eR32Uint});
+                }();
+                dispatch.bindings.push_back(
+                    {0, 1, peerId, std::nullopt,
+                     imagePeer ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eTensorARM});
+            } else {
+                const auto externalBuffer = builder->addBuffer(BufferInfo{"external_buffer", 512});
+                dispatch.bindings.push_back({0, 0, externalBuffer, std::nullopt, vk::DescriptorType::eStorageBuffer});
+            }
+            builder->addDispatchVgf(std::move(dispatch));
+            auto scenario = builder->build(ScenarioOptions{});
+            std::vector<uint32_t> expected(128);
+            for (uint32_t i = 0; i < expected.size(); ++i) {
+                expected[i] = i + 5;
+            }
+            for (int run = 0; run < 2; ++run) {
+                scenario->run();
+                EXPECT_EQ(scenario->download(result).data, asBytes(expected));
+            }
+        }
     }
 }

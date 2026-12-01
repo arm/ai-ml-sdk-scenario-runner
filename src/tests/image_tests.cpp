@@ -145,6 +145,22 @@ TEST(Scenario, ScenarioSupportsImageTransfers) {
     EXPECT_EQ(api->download(imageId).data, payload);
 }
 
+TEST(ImageInMemoryTransfer, UnknownTilingUsesAutomaticSelection) {
+    Context ctx{ScenarioOptions{}, detail::DeviceRequirements{}};
+    ImageInfo info{};
+    info.debugName = "automatic_tiling";
+    info.shape = {1, 64, 2, 1};
+    info.format = info.targetFormat = vk::Format::eR32Uint;
+    info.isStorage = true;
+    info.mips = 1;
+    Image automatic{info};
+    automatic.setup(ctx);
+    info.tiling = Tiling::Unknown;
+    Image unspecified{info};
+    unspecified.setup(ctx);
+    EXPECT_EQ(unspecified.tiling(), automatic.tiling());
+}
+
 TEST(ImageInMemoryTransfer, UploadValidatesMetadataAndSize) {
     ScenarioOptions opts{};
     Context ctx{opts, detail::DeviceRequirements{}};
@@ -401,6 +417,7 @@ TEST_P(ImageAutomaticTiling, GeneratesMissingMipsWithAutomaticTiling) {
     Image image{info};
     auto memoryManager = std::make_shared<ResourceMemoryManager>();
     image.setup(ctx, memoryManager, GetParam());
+    EXPECT_EQ(image.tiling(), vk::ImageTiling::eOptimal);
     image.allocateMemory(ctx);
     const auto selectedFeatures =
         image.tiling() == vk::ImageTiling::eLinear ? props.linearTilingFeatures : props.optimalTilingFeatures;

@@ -301,9 +301,7 @@ struct ResourceInfoFactory {
         info.format = getVkFormatFromString(tensor.format);
         info.shape.resize(tensor.dims.size());
         std::copy(tensor.dims.begin(), tensor.dims.end(), info.shape.begin());
-        if (tensor.tiling) {
-            info.tiling = tensor.tiling.value();
-        }
+        info.tiling = tensor.tiling.value_or(Tiling::Unknown);
         info.descriptorBufferCaptureReplay = descriptorBufferCaptureReplay;
 
 #ifdef VK_ARM_tensors2

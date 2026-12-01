@@ -93,6 +93,13 @@ TEST(TensorFormatSupport, AcceptsOrdinaryFp8Runtime) {
     }
 }
 
+TEST(TensorInMemoryTransfer, AutomaticTilingDefaultsToOptimal) {
+    TensorInfo info{"automatic", {1, 2, 64, 1}, vk::Format::eR32Uint};
+    EXPECT_EQ(info.tiling, Tiling::Unknown);
+    Tensor tensor{info};
+    EXPECT_EQ(tensor.tiling(), vk::TensorTilingARM::eOptimal);
+}
+
 TEST(TensorInMemoryTransfer, UploadThrowsOnShapeMismatch) {
     ScenarioOptions opts{};
     Context ctx{opts, tensorRequirements()};

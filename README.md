@@ -349,7 +349,7 @@ image_id = builder.add_image(
     scenario_runner.Format.R8Uint,
     is_input=True,
     is_sampled=True,
-    tiling=scenario_runner.Tiling.Linear,
+    tiling=scenario_runner.Tiling.Optimal,
 )
 scenario = builder.build()
 
@@ -388,7 +388,6 @@ Runner does not inspect SPIR-V™ modules to detect unshaped graphs automaticall
 
 ## Known Limitations
 
-- Resources created with `Optimal` tiling cannot be used with memory aliasing.
 - HLSL lacks support for VK_ARM_tensor at the moment, so tensor resources cannot be used with HLSL shaders.
 - For graph shape inference, partially specified output shapes are not supported
   as constraints. Tensor dimensions must be either unranked or ranked with all
