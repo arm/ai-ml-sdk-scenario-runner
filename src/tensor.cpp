@@ -229,6 +229,10 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
     vk::TensorMemoryRequirementsInfoARM memInfo(*_tensor);
     vk::MemoryRequirements2 memreqs = ctx.device().getTensorMemoryRequirementsARM(memInfo);
 
+    if (_usageFlags & vk::TensorUsageFlagBitsARM::eImageAliasing) {
+        const auto mask = memreqs.memoryRequirements.alignment - 1;
+        _memoryManager->updateMemSize(checkedAdd(_memoryManager->getMemSize(), mask) & ~mask);
+    }
     _size = memreqs.memoryRequirements.size;
     _memoryManager->updateMemSize(memreqs.memoryRequirements.size + _memoryManager->getSubresourceOffset() +
                                   _memoryOffset);
