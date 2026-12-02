@@ -597,7 +597,9 @@ Pipeline::Pipeline(const CommonArguments &args, const DataManager &dataManager, 
     opticalFlowCreateInfo.setFlowVectorFormat(flowFormat);
     opticalFlowCreateInfo.setCostFormat(costFormat);
     opticalFlowCreateInfo.setOutputGridSize(gridSize);
-    opticalFlowCreateInfo.setHintGridSize(gridSize);
+    if (inputHintMV.has_value()) {
+        opticalFlowCreateInfo.setHintGridSize(gridSize);
+    }
     opticalFlowCreateInfo.setPerformanceLevel(performanceLevel);
     opticalFlowCreateInfo.setFlags(flags);
     singleNodeInfo.setPNext(&opticalFlowCreateInfo);
