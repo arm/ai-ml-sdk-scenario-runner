@@ -115,8 +115,8 @@ struct RawDataDesc : ResourceDesc {
  */
 struct TensorBlockScalingDesc {
     BlockScalingInfo info;
-    std::optional<std::string> src;
-    std::optional<std::string> dst;
+    std::optional<std::string> src{std::nullopt};
+    std::optional<std::string> dst{std::nullopt};
 };
 #endif
 
