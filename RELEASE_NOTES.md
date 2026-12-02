@@ -38,6 +38,10 @@
   tiling validation fails during setup.
 - Track explicit image layout transitions for optimal aliases so automatic
   transitions on the same run or a later run use the current layout.
+- Reject non-integer tensor dimensions and invalid descriptor or mip-level indices
+  during scenario JSON loading.
+- Reject empty binding resource references during schema validation.
+- Allow optical-flow image bindings to specify mip levels in schema validation.
 - Fixed some VGF intermediate images not being intialised correctly, resulting
   in UNDEFINED layout when used.
 - Fixed VGF shader substitutions to match individual modules, allowing

@@ -8,9 +8,9 @@
 
 #include "context.hpp"
 #include "data_manager.hpp"
-#include "json_writer.hpp"
 #include "perf_counter.hpp"
 #include "pipeline.hpp"
+#include "profiling_json_writer.hpp"
 
 #include <filesystem>
 #include <memory>

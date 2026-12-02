@@ -18,9 +18,9 @@ add_executable(ScenarioRunnerTests
   image_tests.cpp
   iresource_tests.cpp
   json_parser_tests.cpp
-  json_writer_tests.cpp
   logging_tests.cpp
   perf_counter_tests.cpp
+  profiling_json_writer_tests.cpp
   png_reader_tests.cpp
   public_api_tests.cpp
   queue_selection_tests.cpp

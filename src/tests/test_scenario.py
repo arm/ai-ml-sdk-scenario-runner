@@ -200,6 +200,12 @@ graph_constant_path = resources_path / "graph_constant"
         (RequiredProperty("template_image"), dispatch_optical_flow_path/"missing_template_image.json"),
         (RequiredProperty("output_image"), dispatch_optical_flow_path/"missing_output_image.json"),
         # dispatch_optical_flow->bindings
+        (Ok(), dispatch_optical_flow_path/"binding_max_indices.json"),
+        (RequiredMax(4294967295), dispatch_optical_flow_path/"binding_id_too_large.json"),
+        (RequiredMax(4294967295), dispatch_optical_flow_path/"binding_set_too_large.json"),
+        (RequiredMax(4294967295), dispatch_optical_flow_path/"binding_lod_too_large.json"),
+        (ShouldBeNonEmpty(), dispatch_optical_flow_path/"binding_empty_resource_ref.json"),
+        (Ok(), dispatch_optical_flow_path/"binding_lod.json"),
         (RequiredProperty("resource_ref"), dispatch_optical_flow_path/"binding_missing_resource_ref.json"),
         (RequiredMin(0), dispatch_optical_flow_path/"binding_negative_id.json"),
         (RequiredMin(0), dispatch_optical_flow_path/"binding_negative_set.json"),
