@@ -36,6 +36,7 @@
             }
         },
         "implicit_barrier": {
+            "description": "With workload-lib execution, controls the barrier after the whole dispatch; internal segment dependencies remain workload-owned.",
             "type": "boolean",
             "default": true
         },

@@ -12,15 +12,20 @@
 
 namespace mlsdk::scenariorunner {
 
-void detail::addResourceToMemoryGroup(GroupManager &groups, const ResourceManager &resources, MemoryGroupId group,
-                                      MemoryResourceId resource) {
+void detail::validateMemoryGroupResource(const ResourceManager &resources, MemoryResourceId resource) {
 #ifdef VK_ARM_tensors2
     if (const auto *id = std::get_if<TensorId>(&resource); id && resources.get(*id).blockScaling) {
         throw std::runtime_error("Block-scaled tensor alias groups are not supported");
     }
 #else
     static_cast<void>(resources);
+    static_cast<void>(resource);
 #endif
+}
+
+void detail::addResourceToMemoryGroup(GroupManager &groups, const ResourceManager &resources, MemoryGroupId group,
+                                      MemoryResourceId resource) {
+    validateMemoryGroupResource(resources, resource);
     groups.addResourceToGroup(group, resource);
 }
 

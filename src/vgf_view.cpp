@@ -19,12 +19,26 @@
 
 namespace mlsdk::scenariorunner {
 
+std::vector<uint32_t> VgfView::tensorImageAliasGroups() const {
+    std::vector<uint32_t> groups;
+    for (uint32_t i = 0; i < resourceTableDecoder->size(); ++i) {
+        const auto alias = resourceTableDecoder->getAliasGroupId(i);
+        const auto type = resourceTableDecoder->getDescriptorType(i);
+        if (alias && type &&
+            (*type == static_cast<int32_t>(vk::DescriptorType::eTensorARM) ||
+             *type == static_cast<int32_t>(vk::DescriptorType::eStorageImage) ||
+             *type == static_cast<int32_t>(vk::DescriptorType::eCombinedImageSampler))) {
+            if (std::find(groups.begin(), groups.end(), *alias) == groups.end()) {
+                groups.push_back(*alias);
+            }
+        }
+    }
+    return groups;
+}
+
 workloadlib::Workload VgfView::createWorkload() const {
-    // Importing the original bytes would silently discard SR's resolved shape
-    // and SPIR-V overlays. Do not enable that route until overrides can be
-    // transferred through the public workload-lib API.
-    if (!resolvedMrtShapes.empty() || !shapedSpirvModules.empty()) {
-        throw std::runtime_error("VGF shape inference requires workload-lib resource and module overrides");
+    if (hasResolvedOverrides()) {
+        throw std::runtime_error("Resolved VGF sources require the direct executor until resolved import is supported");
     }
     return workloadlib::Workload::fromVGF({static_cast<const std::byte *>(mapped->data()), mapped->size()});
 }

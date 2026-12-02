@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "scenario_runner/scenario_builder.hpp"
+#include "scenario_runner/scenario_json_factory.hpp"
 #include "scenario_runner/scenario_options.hpp"
 
 #include "compute.hpp"
@@ -15,6 +17,7 @@
 #include "utils.hpp"
 #include "workload_data_graph.hpp"
 #include "workload_graph_diagnostics.hpp"
+#include "workload_optical_flow.hpp"
 
 #include "vgf-utils/temp_folder.hpp"
 #include "vgf/encoder.hpp"
@@ -52,7 +55,7 @@ void replace(std::string &text, const std::string &from, const std::string &to) 
     }
 }
 
-ShaderInfo graphShader(const std::filesystem::path &asset) {
+ShaderInfo graphShader(const std::filesystem::path &asset, bool unshapedOutput = false) {
     std::ifstream file(std::filesystem::path(SCENARIO_RUNNER_TEST_SPVASM_DIR) / asset);
     if (!file) {
         throw std::runtime_error("Cannot open graph SPIR-V test asset: " + asset.string());
@@ -63,6 +66,9 @@ ShaderInfo graphShader(const std::filesystem::path &asset) {
     replace(assembly, "OUTPUT_SET", "0");
     replace(assembly, "OUTPUT_BINDING", "7");
     replace(assembly, "\"main\"", "\"graph_entry\"");
+    if (unshapedOutput) {
+        replace(assembly, "%12 = OpTypeTensorARM %uchar %uint_4 %13", "%12 = OpTypeTensorARM %uchar %uint_4");
+    }
     spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
     std::string diagnostics;
     tools.SetMessageConsumer([&](spv_message_level_t, const char *, const spv_position_t &, const char *message) {
@@ -86,11 +92,11 @@ template <typename T> std::vector<std::byte> bytes(const std::vector<T> &values)
     return result;
 }
 
-detail::DeviceRequirements graphRequirements() {
+detail::DeviceRequirements graphRequirements(detail::DeviceCapabilities extra = {}) {
     detail::DeviceRequirements requirements;
     requirements.queueFlags |= vk::QueueFlagBits::eDataGraphARM;
     requirements.capabilities = detail::DeviceCapability::DataGraphShaderModules | detail::DeviceCapability::Tensors |
-                                detail::DeviceCapability::ShaderTensorAccess;
+                                detail::DeviceCapability::ShaderTensorAccess | extra;
     return requirements;
 }
 
@@ -102,7 +108,8 @@ ScenarioOptions graphOptions(bool debugMarkers) {
 
 class WorkloadDataGraph : public testing::Test {
   protected:
-    explicit WorkloadDataGraph(bool debugMarkers = false) : context(graphOptions(debugMarkers), graphRequirements()) {}
+    explicit WorkloadDataGraph(bool debugMarkers = false, detail::DeviceCapabilities extra = {})
+        : context(graphOptions(debugMarkers), graphRequirements(extra)) {}
 
     Context context;
     ResourceManager resources;
@@ -516,6 +523,90 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
 
 INSTANTIATE_TEST_SUITE_P(DebugMarkers, WorkloadProfiling, testing::Bool());
 
+class OpticalFlowVgfProfiling : public WorkloadDataGraph {
+  public:
+    OpticalFlowVgfProfiling() : WorkloadDataGraph(false, detail::DeviceCapability::DataGraphOpticalFlow) {}
+};
+
+TEST_F(OpticalFlowVgfProfiling, PreservesInterleavedCommandAndMemoryAttributionAcrossRuns) {
+    using Usage = vk::DataGraphOpticalFlowImageUsageFlagBitsARM;
+    const auto addImage = [&](int64_t size, vk::Format format, Usage usage) {
+        ImageInfo info{};
+        info.shape = {1, size, size, 1};
+        info.format = info.targetFormat = format;
+        info.mips = 1;
+        info.isSampled = usage == Usage::eInput;
+        info.isStorage = usage == Usage::eOutput;
+        const auto id = resources.addImage(info);
+        data.createImage(id, info);
+        auto &image = data.getImageMut(id);
+        image.setup(context, std::make_shared<ResourceMemoryManager>(), false, usage);
+        image.allocateMemory(context);
+        // Both selected formats use four bytes per pixel.
+        const std::vector<uint8_t> pixels(static_cast<size_t>(size * size) * 4, 0);
+        image.upload(context, {pixels.data(), pixels.size(), info.shape, format});
+        return TypedBinding{0,
+                            0,
+                            id,
+                            {},
+                            info.isSampled ? vk::DescriptorType::eCombinedImageSampler
+                                           : vk::DescriptorType::eStorageImage};
+    };
+    const auto search = addImage(64, vk::Format::eR8G8B8A8Unorm, Usage::eInput);
+    const auto reference = addImage(64, vk::Format::eR8G8B8A8Unorm, Usage::eInput);
+    const auto output = addImage(16, vk::Format::eR16G16Sfloat, Usage::eOutput);
+    DispatchOpticalFlowData dispatch{search, reference, output};
+    dispatch.width = dispatch.height = 64;
+    dispatch.gridSize = OpticalFlowGridSize::e4x4;
+    const auto opticalFlow = prepareStandaloneOpticalFlow(runtime, dispatch, data);
+    TempFolder folder("of_vgf_profiling");
+    const auto vgf = prepareVgf(folder, {wl::ExecutableKind::Compute, wl::ExecutableKind::Graph,
+                                         wl::ExecutableKind::Compute, wl::ExecutableKind::Graph});
+    const std::vector<std::string> commandNames{"before",        "vgf/segment_0", "vgf/segment_1",
+                                                "vgf/segment_2", "vgf/segment_3", "after"};
+    const std::vector<std::string> memoryNames{"before", "vgf/segment_1", "vgf/segment_3", "after"};
+    for (const bool enabled : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "profiling=" << enabled);
+        Compute compute(context);
+        uint32_t queries = 0;
+        const auto registerOpticalFlow = [&](const std::string &name) {
+            compute.registerWriteTimestamp(queries++, vk::PipelineStageFlagBits2::eDataGraphARM);
+            compute.registerWorkloadExecution(opticalFlow, name, {"DataGraphDispatch", name}, true);
+            compute.registerWriteTimestamp(queries++, vk::PipelineStageFlagBits2::eDataGraphARM);
+        };
+        registerOpticalFlow("before");
+        compute.registerVgfExecution(vgf, "vgf", queries, true);
+        registerOpticalFlow("after");
+        ASSERT_EQ(queries, 2 * commandNames.size());
+        if (enabled) {
+            compute.setupQueryPool(queries);
+        }
+        const auto initialMemory = compute.getMemoryProfilingData();
+        ASSERT_EQ(initialMemory.usages.size(), memoryNames.size());
+        for (int iteration = 0; iteration < 2; ++iteration) {
+            SCOPED_TRACE(iteration);
+            compute.submitAndWaitOnFence();
+            const auto memory = compute.getMemoryProfilingData();
+            ASSERT_EQ(memory.usages.size(), memoryNames.size());
+            for (size_t i = 0; i < memoryNames.size(); ++i) {
+                EXPECT_EQ(memory.usages[i].commandName, memoryNames[i]);
+                EXPECT_EQ(memory.usages[i].sessionMemoryBytes, initialMemory.usages[i].sessionMemoryBytes);
+            }
+            if (enabled) {
+                const auto profile = compute.getRuntimeProfilingData();
+                ASSERT_EQ(profile.commands.size(), commandNames.size());
+                ASSERT_EQ(profile.timestamps.size(), queries);
+                for (size_t i = 0; i < commandNames.size(); ++i) {
+                    EXPECT_EQ(profile.commands[i].name, commandNames[i]);
+                    EXPECT_EQ(profile.commands[i].type, i == 1 || i == 3 ? "ComputeDispatch" : "DataGraphDispatch");
+                    EXPECT_LE(profile.timestamps[2 * i], profile.timestamps[2 * i + 1]);
+                }
+            }
+            compute.reset();
+        }
+    }
+}
+
 TEST_F(WorkloadDataGraph, WritesVgfReportsWithSegmentAndIterationAttribution) {
     const std::vector<std::vector<wl::ExecutableKind>> sequences{
         {wl::ExecutableKind::Compute},
@@ -587,6 +678,102 @@ TEST_F(WorkloadDataGraph, WritesVgfReportsWithSegmentAndIterationAttribution) {
             }
         }
     }
+}
+
+TEST_F(WorkloadDataGraph, ScenarioRetainsVgfShapeInference) {
+    TempFolder folder("vgf_shape_inference");
+    namespace vgf = mlsdk::vgflib;
+    const auto shader = graphShader("test_vgf_graph/maxpool.spvasm", true);
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto module = encoder->AddModule(vgf::ModuleType::GRAPH, "pool", shader.entry, *shader.src);
+    const auto input = encoder->AddInputResource(VK_DESCRIPTOR_TYPE_TENSOR_ARM, VK_FORMAT_R8_SINT, {1, 16, 16, 16}, {});
+    const auto output =
+        encoder->AddOutputResource(VK_DESCRIPTOR_TYPE_TENSOR_ARM, VK_FORMAT_R8_SINT, {-1, -1, -1, -1}, {});
+    const auto inputSlot = encoder->AddBindingSlot(3, input);
+    const auto outputSlot = encoder->AddBindingSlot(7, output);
+    encoder->AddModelSequenceInputsOutputs({inputSlot}, {"input"}, {outputSlot}, {"output"});
+    encoder->AddSegmentInfo(
+        module, "pool", {encoder->AddDescriptorSetInfo({inputSlot}, 2), encoder->AddDescriptorSetInfo({outputSlot}, 0)},
+        {inputSlot}, {outputSlot}, std::vector<vgf::GraphConstantBindingRef>{});
+    encoder->Finish();
+    {
+        std::ofstream file(folder.relative("model.vgf"), std::ios::binary);
+        ASSERT_TRUE(encoder->WriteTo(file));
+    }
+    const auto path = folder.relative("scenario.json");
+    {
+        std::ofstream file(path);
+        file << R"({"resources":[
+            {"graph":{"uid":"graph","src":"model.vgf"}},
+            {"tensor":{"uid":"input","dims":[1,16,16,16],"format":"VK_FORMAT_R8_SINT","shader_access":"readwrite"}},
+            {"tensor":{"uid":"output","dims":["?","?","?","?"],"format":"VK_FORMAT_R8_SINT","shader_access":"readwrite"}}
+        ],"commands":[{"dispatch_vgf":{"graph_ref":"graph","bindings":[
+            {"id":3,"set":2,"resource_ref":"input"},{"id":7,"set":0,"resource_ref":"output"}
+        ]}}]})";
+    }
+    const auto scenario = ScenarioJsonFactory::make(path);
+    const auto inputId = scenario->getTensorId("input");
+    const auto outputId = scenario->getTensorId("output");
+    for (const int8_t value : {int8_t{3}, int8_t{7}}) {
+        const std::vector<int8_t> values(size_t{16} * 16 * 16, value);
+        scenario->upload(inputId, {values.data(), values.size(), {1, 16, 16, 16}});
+        scenario->run(2, false);
+        const auto result = scenario->download(outputId);
+        EXPECT_EQ(result.shape, (std::vector<int64_t>{1, 8, 8, 16}));
+        EXPECT_EQ(result.data, bytes(std::vector<int8_t>(size_t{8} * 8 * 16, value)));
+    }
+}
+
+TEST_F(WorkloadDataGraph, ScenarioVgfDispatchAcceptsGraphDiagnostics) {
+    TempFolder folder("vgf_scenario_diagnostics");
+    namespace vgf = mlsdk::vgflib;
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto shader = graphShader("test_vgf_graph/maxpool.spvasm");
+    const auto module = encoder->AddModule(vgf::ModuleType::GRAPH, "pool", shader.entry, *shader.src);
+    const auto descriptor = vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM);
+    const auto format = vgf::ToFormatType(VK_FORMAT_R8_SINT);
+    const auto inputResource = encoder->AddInputResource(descriptor, format, {1, 16, 16, 16}, {});
+    const auto outputResource = encoder->AddOutputResource(descriptor, format, {1, 8, 8, 16}, {});
+    const auto inputSlot = encoder->AddBindingSlot(3, inputResource);
+    const auto outputSlot = encoder->AddBindingSlot(7, outputResource);
+    encoder->AddModelSequenceInputsOutputs({inputSlot}, {"input"}, {outputSlot}, {"output"});
+    const std::vector<vgf::GraphConstantBindingRef> constants;
+    encoder->AddSegmentInfo(
+        module, "pool", {encoder->AddDescriptorSetInfo({inputSlot}, 2), encoder->AddDescriptorSetInfo({outputSlot}, 0)},
+        {inputSlot}, {outputSlot}, constants);
+    encoder->Finish();
+    const auto path = folder.relative("graph.vgf");
+    {
+        std::ofstream file(path, std::ios::binary);
+        encoder->WriteTo(file);
+    }
+    auto builder = createScenarioBuilder();
+    const auto input = builder->addTensor({"input", {1, 16, 16, 16}, vk::Format::eR8Sint});
+    const auto output = builder->addTensor({"output", {1, 8, 8, 16}, vk::Format::eR8Sint});
+    VgfInfo info;
+    info.src = loadVgfView(path.string());
+    DispatchVgfData dispatch(builder->addVgf(info));
+    dispatch.bindings = {{2, 3, input, {}, vk::DescriptorType::eTensorARM},
+                         {0, 7, output, {}, vk::DescriptorType::eTensorARM}};
+    builder->addDispatchVgf(std::move(dispatch));
+    ScenarioOptions options;
+    options.graphProfilingDumpDir = folder.relative("profiling");
+    options.sessionRAMsDumpDir = folder.relative("ram");
+    ASSERT_TRUE(std::filesystem::create_directory(options.graphProfilingDumpDir));
+    ASSERT_TRUE(std::filesystem::create_directory(options.sessionRAMsDumpDir));
+    // Neural diagnostics need an optional extension that the emulator may not expose.
+    if (context._optionals.neural_accelerator_statistics) {
+        options.neuralDebugDatabaseDumpDir = folder.relative("debug");
+        options.neuralStatisticsDumpDir = folder.relative("statistics");
+        options.neuralStatisticsMode = vk::NeuralAcceleratorStatisticsModeARM::eStatistics1;
+        ASSERT_TRUE(std::filesystem::create_directory(options.neuralDebugDatabaseDumpDir));
+        ASSERT_TRUE(std::filesystem::create_directory(options.neuralStatisticsDumpDir));
+    }
+    auto scenario = builder->build(options);
+    const std::vector<int8_t> values(size_t{16} * 16 * 16, 7);
+    scenario->upload(input, {values.data(), values.size(), {1, 16, 16, 16}});
+    scenario->run(2, false);
+    EXPECT_EQ(scenario->download(output).data, bytes(std::vector<int8_t>(size_t{8} * 8 * 16, 7)));
 }
 
 TEST_F(WorkloadDataGraph, DumpsVgfGraphExecutablesInCommandOrder) {
