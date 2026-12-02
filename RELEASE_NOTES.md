@@ -34,6 +34,10 @@
 
 ### Bug Fixes
 
+- Report the group ID, resource names and conflicting tilings when runtime alias
+  tiling validation fails during setup.
+- Track explicit image layout transitions for optimal aliases so automatic
+  transitions on the same run or a later run use the current layout.
 - Fixed some VGF intermediate images not being intialised correctly, resulting
   in UNDEFINED layout when used.
 - Fixed VGF shader substitutions to match individual modules, allowing

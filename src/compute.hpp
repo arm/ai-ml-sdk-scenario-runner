@@ -144,7 +144,8 @@ class Compute {
     /// \brief Register a pipeline barrier for execution
     /// \param pipelineBarrierData image barrier dispatch descriptor
     /// \param dataManager Data manager object to retrieve resource
-    void registerPipelineBarrier(const PipelineBarrierData &pipelineBarrierData, const DataManager &dataManager);
+    void registerPipelineBarrier(const PipelineBarrierData &pipelineBarrierData, const DataManager &dataManager,
+                                 std::vector<std::pair<const Image *, vk::ImageLayout>> imageLayouts = {});
 
     /// \brief Submit the command buffer for execution and wait for completion
     void submitAndWaitOnFence();
@@ -209,6 +210,7 @@ class Compute {
         size_t imageBarrierIdx;
         size_t tensorBarrierIdx;
         size_t bufferBarrierIdx;
+        std::vector<std::pair<const Image *, vk::ImageLayout>> imageLayouts;
     };
 
     struct PushConstants {

@@ -404,14 +404,15 @@ void Compute::_addImplicitBarriers() {
     _bufferBarriers.emplace_back();
 
     DebugMarker dbgMrk1(this, "barriers (pipeline implicit)");
-    _commands.emplace_back(MemoryBarrier{memoryBarrierIdx, imageBarrierIdx, tensorBarrierIdx, bufferBarrierIdx});
+    _commands.emplace_back(MemoryBarrier{memoryBarrierIdx, imageBarrierIdx, tensorBarrierIdx, bufferBarrierIdx, {}});
 }
 
 void Compute::registerWriteTimestamp(uint32_t query, vk::PipelineStageFlagBits2 flag) {
     _commands.emplace_back(WriteTimestamp{query, flag});
 }
 
-void Compute::registerPipelineBarrier(const PipelineBarrierData &pipelineBarrierData, const DataManager &dataManager) {
+void Compute::registerPipelineBarrier(const PipelineBarrierData &pipelineBarrierData, const DataManager &dataManager,
+                                      std::vector<std::pair<const Image *, vk::ImageLayout>> imageLayouts) {
     const auto memoryBarrierIdx = static_cast<uint32_t>(_memoryBarriers.size());
     const auto imageBarrierIdx = static_cast<uint32_t>(_imageBarriers.size());
     const auto tensorBarrierIdx = static_cast<uint32_t>(_tensorBarriers.size());
@@ -452,7 +453,8 @@ void Compute::registerPipelineBarrier(const PipelineBarrierData &pipelineBarrier
     _bufferBarriers.emplace_back(bufferBarriers);
 
     DebugMarker dbgMrk0(this, debugNameBuilder.buildDebugName());
-    _commands.emplace_back(MemoryBarrier{memoryBarrierIdx, imageBarrierIdx, tensorBarrierIdx, bufferBarrierIdx});
+    _commands.emplace_back(
+        MemoryBarrier{memoryBarrierIdx, imageBarrierIdx, tensorBarrierIdx, bufferBarrierIdx, std::move(imageLayouts)});
 }
 
 vk::FrameBoundaryEXT Compute::_createFrameBoundary() {
@@ -645,6 +647,9 @@ void Compute::_createCmdBuffer() {
 
             _cmdBufferArray.back().pipelineBarrier2(vk::DependencyInfo(
                 (vk::DependencyFlags)0, memoryBarriers, bufferBarriers, imageBarriers, dependencyInfoExt));
+            for (const auto &[image, layout] : typedCmd.imageLayouts) {
+                image->setTrackedLayout(layout);
+            }
         } else if (std::holds_alternative<PushConstants>(cmd)) {
             auto &typedCmd = std::get<PushConstants>(cmd);
             _cmdBufferArray.back().pushConstants<char>(typedCmd.pipelineLayout, typedCmd.stages, 0,

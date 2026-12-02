@@ -40,7 +40,7 @@ repo sync --no-clone-bundle
 
 To ensure nested submodules do not exceed the maximum long path length, you must
 enable long paths on Windows®, and you must clone close to the root directory
-or use a symlink. Make sure to use Git for Windows.
+or use a symlink. Make sure to use Git for Windows®.
 
 Using **PowerShell**:
 
@@ -297,7 +297,7 @@ For more details, see the help output:
 ./scenario-runner --help
 ```
 
-For the Android APK package, install the generated APK and start the foreground
+For the Android™ APK package, install the generated APK and start the foreground
 service with `adb`:
 
 ```bash

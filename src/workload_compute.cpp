@@ -42,10 +42,7 @@ workloadlib::ResourceRequirements resourceRequirements(const DataManager &resour
         requirements.image.extent = vk::Extent3D(static_cast<uint32_t>(shape.at(1)), static_cast<uint32_t>(shape.at(2)),
                                                  static_cast<uint32_t>(shape.at(3)));
         requirements.image.imageType = vk::ImageType::e2D;
-        // SR queues aliased images back to General before image dispatches.
-        const auto layout = image.getImageLayout();
-        requirements.image.requiredLayout =
-            layout == vk::ImageLayout::eTensorAliasingARM ? vk::ImageLayout::eGeneral : layout;
+        requirements.image.requiredLayout = image.getDispatchLayout();
         requirements.image.range = WorkloadBindings(resources).imageSubresourceRange(binding);
         break;
     }

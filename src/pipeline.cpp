@@ -251,7 +251,7 @@ void makeResourceInfos(const std::vector<TypedBinding> &bindings, const DataMana
         if (const auto *imageId = std::get_if<ImageId>(&binding.resource)) {
             const auto &image = dataManager.getImage(*imageId);
 
-            imageLayouts.emplace_back(image.getImageLayout());
+            imageLayouts.emplace_back(image.getDispatchLayout());
             resourceInfos.emplace_back(static_cast<uint32_t>(binding.set), static_cast<uint32_t>(binding.id), 0,
                                        &imageLayouts.back());
             continue;

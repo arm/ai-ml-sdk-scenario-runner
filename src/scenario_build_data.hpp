@@ -12,6 +12,7 @@
 #include "guid.hpp"
 #include "resource_manager.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +24,7 @@
 namespace mlsdk::scenariorunner {
 
 class Scenario;
+class Image;
 struct ScenarioOptions;
 
 using TypedResourceId = std::variant<BufferId, ImageId, TensorId, ShaderId, RawDataId, VgfId, GraphConstantResourceId,
@@ -78,6 +80,14 @@ struct ScenarioBuildData {
 };
 
 std::unique_ptr<Scenario> createScenario(const ScenarioOptions &options, ScenarioBuildData buildData);
+
+/// Validate selected runtime tilings before allocating shared memory.
+void validateAliasedResourceTiling(const GroupResources &groups, const ResourceManager &resources,
+                                   const std::function<Tiling(const MemoryResourceId &)> &selectedTiling);
+
+// Internal read-only runtime inspection; createScenario must create the Scenario,
+// which must outlive the returned image.
+const Image &getScenarioImage(const Scenario &scenario, ImageId id);
 
 } // namespace detail
 } // namespace mlsdk::scenariorunner

@@ -55,8 +55,8 @@ The scenario owns the transferred resource definitions and command sequence.
 
 .. uml:: puml/scenario-construction.puml
    :align: center
-   :caption: JSON and programmatic construction converge on one built scenario.
-   :alt: Sequence showing JSON factory and direct builder paths followed by upload, run and download.
+   :caption: The CLI uses the JSON factory; C++ and Python construction use the native builder. A successfully built scenario supports later upload/run/download calls.
+   :alt: JSON factory and native C++ or Python builder paths converge on a ready scenario. A loop allows optional upload, synchronous run and optional owning download between successful calls.
 
 Building the scenario establishes its device context, creates runtime resources,
 initializes their data and prepares the command sequence and pipelines. These
@@ -77,6 +77,13 @@ Applications can also call typed ``upload()`` and ``download()`` operations on
 the built scenario. Upload copies the supplied data before returning; download
 returns owning data. Retained typed IDs let a programmatic caller transfer data
 without string lookup. File input/output and explicit transfers can coexist.
+The loop above is caller-driven reuse between successful calls, not the repeat
+iterations inside one ``run(repeatCount, dryRun)`` call. Resources and pipelines
+remain available, but non-dry iterations record commands again and image entry
+states still matter; see :ref:`scenario-execution`. Frame boundaries can split an
+iteration into multiple submissions. A dry run skips dispatch submission, while
+construction and initial transfers can still perform device work; see
+:ref:`scenario-results`. The loop does not imply recovery after a failed call.
 
 .. _scenario-responsibilities:
 
@@ -91,7 +98,7 @@ paths use the same resource and command setup.
 .. uml:: puml/scenario-components.puml
    :align: center
    :caption: Scenario-owned state and the command execution boundary.
-   :alt: Scenario owns the context and resource managers and Compute, which owns pipelines and commands and uses the context.
+   :alt: Scenario owns the context and resource managers and Compute, which owns pipelines, workload executions and commands and uses the context.
 
 ``Context`` selects the physical device and creates the Vulkan® environment,
 including the device, queues and enabled features. Command requirements and
@@ -100,9 +107,12 @@ options determine its setup before runtime resource creation.
 retains concrete resources and barrier objects, and ``GroupManager`` tracks
 allocation groups and their shared memory managers.
 
-``Compute`` owns the registered execution commands, descriptors, command-buffer
-and submission state, and ``Pipeline`` wrappers. Each pipeline owns the Vulkan®
-objects for its dispatch, including graph sessions and their memory when needed.
+``Compute`` owns registered execution commands, command-buffer and submission
+state. Direct compute and standalone graph modules use a retained
+``WorkloadExecution`` as described below; legacy paths use ``Pipeline`` wrappers
+and descriptors. Each wrapper owns the
+Vulkan® objects for its dispatch, including graph sessions and their memory
+when needed.
 The name ``Compute`` refers to this execution orchestrator, which also handles
 graph, fragment and optical-flow work.
 
@@ -111,11 +121,11 @@ graph, fragment and optical-flow work.
 Workload Library boundary
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Scenario Runner currently creates dispatch pipelines through ``Compute`` and
-registers them there for execution. It also links Workload Library and contains an
-internal bridge for recording a prepared workload into its command stream, but
-the current dispatch constructors neither create workloads through the bridge
-nor call its registration entry point. The bridge provides these roles:
+For ``dispatch_compute`` and ``dispatch_data_graph``, Scenario Runner creates a
+standalone Workload Library workload, configures its session and prepares a
+binding snapshot through ``prepareComputeExecution()`` or
+``prepareStandaloneDataGraph()``. It registers the resulting execution with
+``Compute::registerWorkloadExecution()``. The bridge provides these roles:
 
 - ``WorkloadRuntime`` wraps the existing scenario context and queue.
 - ``WorkloadExecution`` owns a workload, session and prepared binding snapshot,
@@ -123,9 +133,16 @@ nor call its registration entry point. The bridge provides these roles:
 - ``WorkloadBindings`` binds existing ``DataManager`` resources through borrowed
   Vulkan® handles. Scenario Runner retains the resources and image-layout tracking.
 
-``Compute::registerWorkloadExecution()`` can retain such an execution alongside
-other registered commands, including an optional trailing implicit barrier.
-Its recording support leaves submission and completion waits with Scenario Runner.
+``Compute`` retains the execution alongside other registered commands, with
+profiling timestamps and an optional trailing implicit barrier. Workload Library
+records the prepared workload into the supplied command buffer; Scenario Runner
+retains resource ownership, image-layout tracking, outer command recording,
+submission and completion waits.
+
+The current ``dispatch_vgf`` constructor follows a separate legacy path: it
+decodes the VGF and creates and registers each graph or compute pipeline through
+``Compute``. The tested VGF-to-Workload-Library adapter is not selected by this
+constructor. The VGF workflow diagrams describe that legacy path.
 
 .. _scenario-resource-model:
 
@@ -141,10 +158,10 @@ do not become the same resource or descriptor binding.
 Construction order
 ^^^^^^^^^^^^^^^^^^
 
-``ScenarioImpl::setupResources()`` first creates runtime wrappers for the declared
-buffers, images, tensors and raw data, and retains the VGF views. It then expands
-resources needed by VGF dispatches and adds their memory-group relationships.
-Only after that expansion does it finalize the groups.
+``ScenarioImpl::setupResources()`` first retains the VGF views, expands resource
+definitions for VGF dispatches and adds their memory-group relationships. It
+then finalizes the groups and creates runtime wrappers for buffers, images,
+tensors and raw data, including the resources introduced by VGF expansion.
 
 Buffer and image setup precedes tensor setup. Setup creates the Vulkan® objects,
 collects memory requirements and, for images, records layout information needed
@@ -205,9 +222,15 @@ strides. Tensor setup checks that its innermost dimension matches the image's
 component count and incorporates row pitch and element size. The tensor keeps its
 logical shape, but its strides must account for padding in the shared image
 memory. Optimal tiling follows a different representation and requires the
-appropriate device support and layout handling. Image setup respects explicit
-tiling and otherwise selects supported tiling based on the requested operations.
-Do not infer cross-resource synchronization from shared allocation ownership.
+appropriate device support and layout handling.
+
+A buffer in a memory group forces linear tiling for the group's images and
+tensors. Scenario Runner rejects explicit optimal tiling in such a group. In
+groups without buffers, explicit image and tensor tiling requests must agree,
+and resources with unset tiling inherit the group's explicit choice. If tiling
+is still unset, tensors default to optimal and images prefer optimal when it
+supports the requested usage, falling back to linear when appropriate. Sharing
+an allocation does not establish synchronization between its resources.
 
 The JSON interface expresses groups with ``memory_group.id`` and optional
 ``offset``; the programmatic builder creates groups and registers their members
@@ -311,10 +334,11 @@ Dispatch preparation
 --------------------
 
 ``ScenarioImpl::setupRuntimeCommands()`` visits the scenario command sequence
-and selects a preparation path for each dispatch. ``Compute`` owns the resulting
-``Pipeline`` objects and registered commands. Pipeline creation determines code,
-layouts and session state; command registration connects those objects to the
-concrete resources. Neither step submits the dispatch to the GPU.
+and selects a preparation path for each dispatch. ``Compute`` retains direct
+compute and standalone graph-module workloads through ``WorkloadExecution`` and
+legacy dispatches through ``Pipeline`` objects and registered commands. Preparation determines code,
+layouts and session state and connects them to concrete resources. These steps
+do not submit the dispatch to the GPU.
 
 .. list-table:: Dispatch inputs and prepared state
    :header-rows: 1
@@ -334,7 +358,7 @@ concrete resources. Neither step submits the dispatch to the GPU.
      - VGF view, external bindings and code overrides.
      - Ordered graph/compute segment preparation; requirements follow the selected segment paths.
    * - Graph module
-     - SPIR-V™ graph, tensor/image bindings and graph constants.
+     - SPIR-V™ graph, tensor bindings and graph constants.
      - Graph pipeline, session and session memory; data-graph and resource capabilities required.
    * - Graph binary
      - Mapped binary, optional pipeline identifier and tensor/image bindings.
@@ -344,8 +368,9 @@ concrete resources. Neither step submits the dispatch to the GPU.
      - Optical-flow graph pipeline and session; optical-flow capability and valid image configuration required.
 
 The paths share Vulkan® resource management but have different construction
-inputs. Graph module and graph binary commands accept tensor and image resources,
-not arbitrary buffer bindings. Fragment commands use vertex and fragment stages;
+inputs. Standalone graph module commands require tensor bindings; graph binary
+commands accept tensor and image resources. Neither accepts arbitrary buffer
+bindings. Fragment commands use vertex and fragment stages;
 attachment images must have consistent mip-adjusted extents, or a render extent
 must be supplied when there are no attachments. Device and queue requirements
 are derived from the selected commands before device creation. Build-time
@@ -371,7 +396,7 @@ is preserved when those dispatches are registered with ``Compute``.
 
 .. uml:: puml/scenario-vgf-dispatch.puml
    :align: center
-   :caption: Each VGF segment resolves resources and selects graph or compute preparation.
+   :caption: VGF dispatch only: each segment resolves resources and selects graph or compute preparation. Other dispatch kinds use the separate paths listed above.
    :alt: Flow iterating VGF segments, mapping model resources to runtime IDs, selecting graph or compute pipeline preparation and appending commands in sequence order.
 
 Binding resolution first builds a map keyed by VGF model-resource table index.
@@ -407,7 +432,12 @@ that selection. Selections must name valid graph segments. Without a selection,
 the graph path creates a shader module from the VGF graph SPIR-V™ and supplies
 its entry point, concrete resource descriptions and graph constants. VGF constant
 bindings connect graph constant IDs to payload records, including format, shape
-and optional sparsity metadata. These are pipeline-creation inputs, separate
+and optional sparsity or block-scaling metadata. Scaled VGF graph constants require
+``VK_ARM_tensors2`` headers and the ``tensorBlockScaled`` device feature; their
+payload contains values followed by E8M0 scales, and cannot also use sparse
+metadata. This constant path is separate from block-scaled runtime tensor
+resources, whose creation and transfers remain unsupported.
+These are pipeline-creation inputs, separate
 from runtime descriptor resources and session working memory. Standalone graph
 commands instead assign sequential graph constant IDs in the order of the
 referenced constant definitions.
@@ -417,12 +447,19 @@ referenced constant definitions.
 Pipeline layouts, sessions and binaries
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``Pipeline`` creates descriptor set layouts from typed bindings and a pipeline
-layout from those layouts. Compute and graphics paths also use declared push
+For legacy dispatch paths, ``Pipeline`` creates descriptor set layouts from typed
+bindings and a pipeline layout from those layouts. Legacy compute and graphics
+paths also use declared push
 ranges and specialization inputs when creating their shader stages. Registered
 commands refer to the resulting pipeline and concrete descriptor resources.
 Graph resource descriptions additionally carry the tensor shape, format, strides
 or image-layout metadata needed for graph pipeline creation.
+
+For direct compute and standalone graph modules, Workload Library owns the
+pipeline and descriptor layouts through the session retained by
+``WorkloadExecution``; the prepared snapshot
+supplies the bound resources and, for compute, push constants when recording.
+Workload Library also owns standalone graph session allocations.
 
 A graph ``Pipeline`` owns its Vulkan® graph pipeline session. Session setup queries
 memory bind points, allocates memory for nonzero memory requirements and binds
@@ -439,18 +476,19 @@ an optional pipeline identifier and ``useApplicationStorage`` selection, and
 checks pipeline creation success. The scenario retains the mapped source through
 its raw-data resource, including when application storage is selected. Binary
 validation does not establish that a binary is executable on every device.
-The binary path creates descriptor/pipeline layouts and a graph session like
-the module path, but bypasses Vulkan® pipeline caches.
+The binary path creates its descriptor/pipeline layouts and graph session through
+the legacy ``Pipeline`` wrapper and bypasses Vulkan® pipeline caches.
 
 Neural statistics collection is configured while creating the graph pipeline
 and session. The collection request enables the pipeline statistics creation
 input; the selected statistics mode is supplied to session creation. Both graph
 module and graph binary preparation, including VGF graph segments, pass these
-options to the common session setup. The required feature/extension support is
+options to their session setup. Standalone graph modules receive them through
+Workload Library session options. The required feature/extension support is
 checked while establishing the context.
 
 Statistics use their own session bind point. For a nonzero statistics memory
-requirement, the pipeline allocates host-visible, coherent memory and retains
+requirement, the session owner allocates host-visible, coherent memory and retains
 that storage alongside the ordinary session allocations.
 This storage is not a public scenario tensor or a graph constant. Pipeline and
 session ownership keep it available for later result inspection. Debug database
@@ -511,13 +549,14 @@ through the tensor dependency extension structure. Image barriers additionally
 carry the declared old/new layouts. Correct dependencies and alias usage still
 depend on the scenario's resource accesses and layout choices.
 
-Initial uploads perform their resource transitions during construction or an
-explicit upload. Before a non-dry iteration, a scenario containing aliased
-optimal tensors also runs its alias-layout preparation: it checks group tiling
-consistency, identifies resources used by commands, and requests appropriate
-image transitions for tensor aliases or image use. This is separate from the
-trailing global memory barrier. Sharing an allocation does not itself establish
-an execution dependency between its aliases.
+During setup, Scenario Runner validates the selected image and tensor tiling in
+each alias group before allocating memory. Runtime tiling conflicts report the
+group ID, resource names and tilings.
+
+Transfers perform the resource transitions needed for construction, uploads and
+readback. During command recording, Scenario Runner transitions optimal aliased
+images before dispatches that access the image or its tensor alias. Sharing an
+allocation does not itself establish an execution dependency between its aliases.
 
 Frames and reuse
 ^^^^^^^^^^^^^^^^
@@ -535,10 +574,10 @@ one repeat iteration. Without extension support, setup warns and skips the
 frame-boundary command.
 
 After a completed iteration, the next iteration or later ``run`` call resets the
-command pool and fence state. For images whose definitions explicitly select
-optimal tiling, it also resets the wrapper's tracked layout to undefined; this
-bookkeeping operation does not submit a transition. Runtime resources,
-allocations, pipelines, sessions and the registered CPU command list remain.
+command pool and fence state. Replay starts from the tracked image layouts,
+including layout changes made by explicit image barriers for optimal aliases.
+Runtime resources, allocations, pipelines, sessions and the registered CPU
+command list remain.
 Reset does not reload initial inputs or explicitly clear resource storage.
 Buffer data, including intervening uploads, can be reused across calls. Image
 content preservation remains subject to layout transitions and alias usage;
@@ -596,7 +635,9 @@ nonempty database data; it does not read execution statistics memory. Runtime
 statistics instead read the pipeline's retained statistics session allocation
 after execution, using the selected statistics mode (0 or 1) for the dump. Both
 operate on graph pipelines, including graph module and binary paths described
-above. Missing statistics-property data is skipped; a missing statistics memory
+above. ``Compute`` visits both legacy pipelines and Workload Library graph
+executables, reading standalone graph diagnostics through their retained session.
+Missing statistics-property data is skipped; a missing statistics memory
 allocation produces a warning and no statistics file for that pipeline.
 
 Requests for either neural database or statistics dumps require the neural

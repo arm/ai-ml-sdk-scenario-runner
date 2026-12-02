@@ -655,7 +655,7 @@ template pixel ``(x, y)`` points to search pixel ``(x + u, y + v)``. Components
 are horizontal and vertical displacement in input-image pixels, independent of
 ``grid_size``. For forward flow from frame ``tm1`` to frame ``t``, bind ``tm1``
 as the template and ``t`` as the search image. Hints use the same convention.
-See the `Vulkan optical-flow specification
+See the `Vulkan® optical-flow specification
 <https://docs.vulkan.org/spec/latest/chapters/VK_ARM_data_graph/graphs.html#graphs-opticalflow>`_.
 
 .. code-block::

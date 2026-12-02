@@ -757,5 +757,11 @@ bool Image::isSampled() const { return _imageInfo.isSampled; }
 
 const std::string &Image::debugName() const { return _imageInfo.debugName; }
 
+void Image::setTrackedLayout(vk::ImageLayout layout) const { _targetLayout = layout; }
+
 vk::ImageLayout Image::getImageLayout() const { return _targetLayout; }
+
+vk::ImageLayout Image::getDispatchLayout() const {
+    return _targetLayout == vk::ImageLayout::eTensorAliasingARM ? vk::ImageLayout::eGeneral : _targetLayout;
+}
 } // namespace mlsdk::scenariorunner
