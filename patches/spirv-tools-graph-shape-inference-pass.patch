@@ -6,8 +6,7 @@ diff --git a/BUILD.bazel b/BUILD.bazel
 index 98f616752..720e640c6 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
-@@ -46,6 +46,12 @@ py_binary(
-     srcs = ["utils/generate_language_headers.py"],
+@@ -47,5 +47,11 @@ py_binary(
  )
  
 +py_binary(
