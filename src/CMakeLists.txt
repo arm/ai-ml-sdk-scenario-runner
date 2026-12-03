@@ -24,12 +24,12 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     image_formats.cpp
     iresource.cpp
     json_reader.cpp
-    json_writer.cpp
     logging.cpp
     optical_flow_utils.cpp
     pipeline.cpp
     pipeline_cache.cpp
     png_reader.cpp
+    profiling_json_writer.cpp
     raw_data.cpp
     resource_desc.cpp
     resource_manager.cpp

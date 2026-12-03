@@ -209,7 +209,7 @@ The ``tensor`` resources have the following properties:
 
   tensor: {
       uid:string, // globally unique identifier for the resource
-      dims:[int], // n-length array of sized for an n-dimension tensor
+      dims:[int], // n-length array of sizes for an n-dimension tensor
       format:string, // string name of the VkFormat enum.
       shader_access:enum = (readonly|writeonly|readwrite|image_read) // type of access required by the shader/graph
       src:path(default=""), // optional path to the NumPy file to initialize the resource from
@@ -223,6 +223,9 @@ The ``tensor`` resources have the following properties:
           dst:path, // scale .npy file for an output tensor
       },
   }
+
+Numeric tensor dimensions must be positive integers no greater than
+``9223372036854775807`` (the signed 64-bit maximum).
 
 Supported formats for tensors are limited to a subset of the single channel
 types defined in the VkFormat enum. Currently supported formats are:
@@ -525,10 +528,13 @@ a single ``push_constant`` buffer for the compute stage only.
   binding: {
       set: int, // descriptor set id
       id: int, // descriptor id in the set
-      resource_ref: string // named reference to the resource to bind
+      resource_ref: string // nonempty named reference to the resource to bind
       lod: int // Optional. Bind only this image mip level; when omitted, bind the full mip chain.
       descriptor_type:enum(default=VK_DESCRIPTOR_TYPE_AUTO) = (VK_DESCRIPTOR_TYPE_AUTO|VK_DESCRIPTOR_TYPE_STORAGE_IMAGE), // descriptor type for the resource in current dispatch. Needed only when descriptor type cannot be correctly inferred
   }
+
+Binding ``set``, ``id`` and optional ``lod`` must be integers from 0 to ``4294967295``
+(the unsigned 32-bit maximum).
 
 dispatch_fragment
 """""""""""""""""
@@ -682,12 +688,17 @@ See the `Vulkan® optical-flow specification
   image_binding: {
       id: int, // descriptor id in the set
       set: int, // descriptor set id
-      resource_ref: string // named reference to the image resource to bind
+      resource_ref: string, // named reference to the image resource to bind
+      lod: int // Optional. Select an image mip level.
   }
 
 ``width``, ``height``, ``grid_size``, and ``bindings`` are required.
 Within ``bindings``, ``search_image``, ``template_image``, and ``output_image``
 are required. Optional ``execution_flags`` values must be unique.
+
+``image_binding`` follows the shared binding rules for ``set``, ``id``,
+``resource_ref`` and optional ``lod``. Other fields, including
+``descriptor_type``, are not allowed.
 
 pipeline_barrier
 """"""""""""""""

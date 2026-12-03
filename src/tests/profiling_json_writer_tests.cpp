@@ -5,7 +5,7 @@
 
 #include <gtest/gtest.h>
 
-#include "json_writer.hpp"
+#include "profiling_json_writer.hpp"
 
 #include "nlohmann/json.hpp"
 #include "vgf-utils/temp_folder.hpp"
@@ -15,8 +15,8 @@
 
 namespace mlsdk::scenariorunner {
 
-TEST(JsonWriter, WritesMemoryUsageWithoutTimestamps) {
-    TempFolder tempFolder("scenario_runner_json_writer_tests");
+TEST(ProfilingJsonWriter, WritesMemoryUsageWithoutTimestamps) {
+    TempFolder tempFolder("scenario_runner_profiling_json_writer_tests");
     const auto profilingPath = tempFolder.relative("dry_run_profiling.json");
     const MemoryProfilingData memoryProfilingData{{{"graph_ref/conv2d_graph_segment", 4096}}};
 
@@ -33,8 +33,8 @@ TEST(JsonWriter, WritesMemoryUsageWithoutTimestamps) {
     EXPECT_EQ(profilingData["Memory Usage"][0]["Session memory [bytes]"], 4096);
 }
 
-TEST(JsonWriter, WritesEmptyObjectWithoutProfilingData) { // cppcheck-suppress syntaxError
-    TempFolder tempFolder("scenario_runner_json_writer_tests");
+TEST(ProfilingJsonWriter, WritesEmptyObjectWithoutProfilingData) { // cppcheck-suppress syntaxError
+    TempFolder tempFolder("scenario_runner_profiling_json_writer_tests");
     const auto profilingPath = tempFolder.relative("empty_dry_run_profiling.json");
 
     writeProfilingData(std::nullopt, {}, profilingPath, 0, 1);
@@ -46,8 +46,8 @@ TEST(JsonWriter, WritesEmptyObjectWithoutProfilingData) { // cppcheck-suppress s
     EXPECT_TRUE(profilingData.empty());
 }
 
-TEST(JsonWriter, WritesTotalExecutionTimeAcrossIterations) {
-    TempFolder tempFolder("scenario_runner_json_writer_tests");
+TEST(ProfilingJsonWriter, WritesTotalExecutionTimeAcrossIterations) {
+    TempFolder tempFolder("scenario_runner_profiling_json_writer_tests");
     const auto profilingPath = tempFolder.relative("runtime_profiling.json");
     const std::vector<ProfiledCommand> commands{{"ComputeDispatch", "first"}, {"ComputeDispatch", "second"}};
 

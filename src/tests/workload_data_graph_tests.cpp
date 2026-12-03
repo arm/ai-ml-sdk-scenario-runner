@@ -9,7 +9,7 @@
 #include "data_manager.hpp"
 #include "device_selection.hpp"
 #include "glsl_compiler.hpp"
-#include "json_writer.hpp"
+#include "profiling_json_writer.hpp"
 #include "resource_manager.hpp"
 #include "utils.hpp"
 #include "workload_data_graph.hpp"

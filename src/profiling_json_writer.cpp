@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include "json_writer.hpp"
+#include "profiling_json_writer.hpp"
 
 #include <fstream>
 #include <utility>

@@ -5,18 +5,22 @@
     "properties": {
         "id": {
             "type": "integer",
-            "minimum":0
+            "minimum":0,
+            "maximum": 4294967295
         },
         "resource_ref": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
         },
         "set": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
         },
         "lod": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "maximum": 4294967295
         },
         "descriptor_type": {
             "type": "string",

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
@@ -1784,7 +1785,7 @@ TEST(JsonParser, TensorResourceDimsInvalidString) {
     }
     )"_json;
 
-    ASSERT_THROW(MakeFromJSON<TensorDesc>(jsonInput), nlohmann::json::type_error);
+    ASSERT_THROW(MakeFromJSON<TensorDesc>(jsonInput), std::runtime_error);
 }
 
 TEST(JsonParser, ImageResourceMissingDims) {
@@ -2399,4 +2400,52 @@ TEST(JsonParser, GraphConstantResourceInvalidDimsTooLong) {
     )"_json;
 
     ASSERT_THROW(MakeFromJSON<GraphConstantDesc>(jsonInput), std::runtime_error);
+}
+
+TEST(JsonParser, BindingIndicesRejectInvalidNumbers) {
+    const std::vector<json> invalid{
+        -1, 0.5, true, 4294967296.0, uint64_t{4294967296}, std::numeric_limits<uint64_t>::max()};
+    for (const auto *field : {"set", "id", "lod"}) {
+        for (const auto &value : invalid) {
+            SCOPED_TRACE(std::string(field) + "=" + value.dump());
+            json binding{{"set", 0}, {"id", 0}, {"resource_ref", "tensor"}};
+            binding[field] = value;
+            EXPECT_THROW(binding.get<BindingDesc>(), std::runtime_error);
+        }
+    }
+}
+
+TEST(JsonParser, BindingIndicesAcceptUint32Maximum) {
+    const json binding{{"set", uint64_t{4294967295}},
+                       {"id", uint64_t{4294967295}},
+                       {"lod", uint64_t{4294967295}},
+                       {"resource_ref", "tensor"}};
+    const auto desc = binding.get<BindingDesc>();
+    EXPECT_EQ(desc.set, std::numeric_limits<uint32_t>::max());
+    EXPECT_EQ(desc.id, std::numeric_limits<uint32_t>::max());
+    EXPECT_EQ(desc.lod.value(), std::numeric_limits<uint32_t>::max());
+}
+
+TEST(JsonParser, TensorDimensionsRejectInvalidNumbers) {
+    const std::vector<json> invalid{
+        0.5, true, "4", 9223372036854775808.0, -18446744073709551616.0, uint64_t{9223372036854775808ULL}};
+    for (const auto &value : invalid) {
+        SCOPED_TRACE(value.dump());
+        const json tensor{{"uid", "tensor"},
+                          {"dims", json::array({value})},
+                          {"format", "VK_FORMAT_R32_SFLOAT"},
+                          {"shader_access", "readonly"}};
+        EXPECT_THROW(tensor.get<TensorDesc>(), std::runtime_error);
+    }
+}
+
+TEST(JsonParser, IntegerFieldsAcceptIntegralFloatingPointNumbers) {
+    const auto binding = R"({"set": 0.0, "id": 1e0, "lod": 2.0, "resource_ref": "tensor"})"_json.get<BindingDesc>();
+    EXPECT_EQ(binding.set, 0u);
+    EXPECT_EQ(binding.id, 1u);
+    EXPECT_EQ(binding.lod.value(), 2u);
+
+    const auto tensor = R"({"uid": "tensor", "dims": [1.0, 2e0, 9223372036854775807],
+                           "format": "VK_FORMAT_R32_SFLOAT", "shader_access": "readonly"})"_json.get<TensorDesc>();
+    EXPECT_EQ(tensor.dims, (std::vector<int64_t>{1, 2, std::numeric_limits<int64_t>::max()}));
 }

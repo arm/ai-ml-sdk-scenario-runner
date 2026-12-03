@@ -91,27 +91,14 @@
     ],
     "$defs": {
         "image_binding": {
-            "type": "object",
+            "$ref": "urn:scenario:binding",
             "additionalProperties": false,
             "properties": {
-                "id": {
-                    "type": "integer",
-                    "minimum": 0
-                },
-                "set": {
-                    "type": "integer",
-                    "minimum": 0
-                },
-                "resource_ref": {
-                    "type": "string",
-                    "minLength": 1
-                }
-            },
-            "required": [
-                "id",
-                "set",
-                "resource_ref"
-            ]
+                "id": {},
+                "set": {},
+                "resource_ref": {},
+                "lod": {}
+            }
         }
     }
 }

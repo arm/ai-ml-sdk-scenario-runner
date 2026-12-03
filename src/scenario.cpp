@@ -21,9 +21,9 @@
 #endif
 #include "image_formats.hpp"
 #include "iresource.hpp"
-#include "json_writer.hpp"
 #include "logging.hpp"
 #include "optical_flow_utils.hpp"
+#include "profiling_json_writer.hpp"
 #include "resource_manager.hpp"
 #include "scenario_build_data.hpp"
 #include "utils.hpp"

@@ -9,6 +9,7 @@
 #include "scenario_desc.hpp"
 
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <limits>
 #include <string_view>
@@ -83,6 +84,28 @@ std::vector<uint8_t> parsePipelineIdentifier(const json &value) {
     return identifier;
 }
 
+bool isIntegralNumber(const json &value) {
+    if (value.is_number_integer()) {
+        return true;
+    }
+    if (!value.is_number_float()) {
+        return false;
+    }
+    const auto number = value.get<double>();
+    return std::isfinite(number) && std::trunc(number) == number;
+}
+
+uint32_t parseBindingIndex(const json &value) {
+    if (!isIntegralNumber(value)) {
+        throw std::runtime_error("Binding indices must be integers");
+    }
+    const auto number = value.get<double>();
+    if (number < 0 || number > std::numeric_limits<uint32_t>::max()) {
+        throw std::runtime_error("Binding indices must be nonnegative 32-bit integers");
+    }
+    return value.get<uint32_t>();
+}
+
 std::vector<int64_t> parseOptionalTensorDims(const json &j) {
     if (!j.contains("dims"sv)) {
         return {};
@@ -96,6 +119,21 @@ std::vector<int64_t> parseOptionalTensorDims(const json &j) {
         if (dimJson.is_string() && dimJson.get<std::string>() == "?"sv) {
             dims.push_back(-1);
         } else {
+            if (!isIntegralNumber(dimJson)) {
+                throw std::runtime_error("Tensor dims must contain integers or '?'");
+            }
+            if (dimJson.is_number_unsigned() &&
+                dimJson.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+                throw std::runtime_error("Tensor dimension exceeds signed 64-bit range");
+            }
+            if (dimJson.is_number_float()) {
+                const auto dimension = dimJson.get<double>();
+                // The upper bound is exclusive: INT64_MAX rounds to 2^63 as a double.
+                const auto limit = std::ldexp(1.0, std::numeric_limits<int64_t>::digits);
+                if (dimension < -limit || dimension >= limit) {
+                    throw std::runtime_error("Tensor dimension exceeds signed 64-bit range");
+                }
+            }
             dims.push_back(dimJson.get<int64_t>());
         }
     }
@@ -583,9 +621,11 @@ void from_json(const json &j, ExternalDataGraphBinaryDesc &binaryData) {
  * @param binding
  */
 void from_json(const json &j, BindingDesc &binding) {
-    binding.set = j.at("set"sv).get<uint32_t>();
-    binding.id = j.at("id"sv).get<uint32_t>();
-    parseOptionalFieldAs<int>(j, "lod", binding.lod);
+    binding.set = parseBindingIndex(j.at("set"sv));
+    binding.id = parseBindingIndex(j.at("id"sv));
+    if (const auto lod = j.find("lod"sv); lod != j.end()) {
+        binding.lod = parseBindingIndex(*lod);
+    }
     binding.resourceRef = j.at("resource_ref"sv).get<std::string>();
     parseOptionalField(j, "descriptor_type", binding.descriptorType);
     if (binding.descriptorType == DescriptorType::Unknown) {
