@@ -75,8 +75,8 @@ The build system must have:
 
 - C/C++ 17 compiler: GCC or Clang on Linux, Clang on Darwin, or MSVC on
   Windows®.
-- CMake 3.25 or later.
-- Ninja 1.8.2 or later.
+- CMake 3.31 or later.
+- Ninja 1.11 or later.
 - Python 3.11 or later and `uv` 0.13.4. Runtime, test, and tooling
   dependencies are declared in `pyproject.toml` and locked in `uv.lock`.
 
@@ -238,7 +238,7 @@ python3 $SDK_PATH/sw/scenario-runner/scripts/build.py --help
 ### Building documentation independently
 
 Documentation can be built without configuring or compiling the native project.
-Install CMake 3.25 or newer, Ninja, Doxygen 1.9.1 or newer, and the locked Python
+Install CMake 3.31 or later, Ninja, Doxygen 1.9.1 or newer, and the locked Python
 tooling dependencies, plus PlantUML, a compatible Java runtime and Graphviz.
 Then run these commands from the repository root:
 
