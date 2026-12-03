@@ -552,8 +552,21 @@ def test_block_scaled_vgf(sdk_tools, resources_helper):
         )
     vgfStream.close()
 
+    np.save(
+        resources_helper.get_testenv_path("blockScaledInput.npy"),
+        np.arange(64, dtype=np.uint8).reshape(2, 32).view("V1"),
+    )
+    np.save(
+        resources_helper.get_testenv_path("blockScaledInputScale.npy"),
+        np.arange(4, dtype=np.uint8).reshape(2, 2).view("V1"),
+    )
     with pytest.raises(subprocess.CalledProcessError) as exc_info:
         sdk_tools.run_scenario("test_vgf_graph/block_scaled_tensor.json")
-    assert "Tensor block_scaling is not supported: blockScaledInput" in (
-        exc_info.value.stderr or ""
+    # Builds without tensors2 headers reject block_scaling during JSON parsing.
+    assert any(
+        message in (exc_info.value.stderr or "")
+        for message in (
+            "Block-scaled tensor execution requires block shape [32]",
+            "Tensor block_scaling is not supported: blockScaledInput",
+        )
     )

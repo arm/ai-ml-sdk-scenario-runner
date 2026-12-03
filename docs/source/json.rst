@@ -262,6 +262,7 @@ innermost tensor dimension. For example:
        "format": "VK_FORMAT_R8_SFLOAT_FPENCODING_FLOAT8E4M3_ARM",
        "shader_access": "readonly",
        "src": "input-0.npy",
+       "tiling": "LINEAR",
        "block_scaling": {
          "block_shape": [32],
          "format": "E8M0",
@@ -286,9 +287,13 @@ E5M2, MXINT8, FP4, and FP6 values. FP4 and FP6 values stay packed: two FP4
 values occupy one byte, and four FP6 values occupy three bytes. The value file's
 last dimension counts bytes; ``block_shape`` determines the scale file's shape.
 The logical tensor shape and value format stay in the resource metadata.
-This support covers parsing and standalone host file I/O only. Loading block-scaled
-tensors through ``ScenarioJsonFactory`` or ``load_scenario``, or adding them to a
-``ScenarioBuilder``, remains unsupported until Vulkan creation and transfer are implemented.
+
+Runtime support requires ``VK_ARM_tensors2`` with ``tensorBlockScaled``,
+FP8 values with E8M0 scales, concrete positive shapes, and ``[32]`` blocks.
+Scaled tensors default to ``"tiling": "LINEAR"``. Explicit optimal tiling,
+scaled alias groups and standalone Workload Library graph dispatch are unsupported.
+C++ transfers and paired JSON input/output are supported. Python transfers
+remain unsupported.
 
 To allow for memory aliasing, the following object is needed in each resource:
 .. code-block::

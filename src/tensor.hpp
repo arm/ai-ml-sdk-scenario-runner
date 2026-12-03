@@ -79,6 +79,9 @@ class Tensor {
 
 #ifdef VK_ARM_tensors2
     const std::optional<BlockScalingInfo> &blockScaling() const { return _blockScaling; }
+    vk::BlockScaledTensorDescriptionARM blockScaledDescription() const {
+        return _blockScaledDescription->description();
+    }
 #endif
 
     /// \brief checks if tensor's shape has been converted from dims=[] to dims=[1]
@@ -101,7 +104,8 @@ class Tensor {
     /// \return TensorData containing bytes + shape + format
     TensorData download(const Context &ctx) const;
 
-    void store(const Context &ctx, const std::string &filename) const;
+    void store(const Context &ctx, const std::string &filename,
+               const std::optional<std::filesystem::path> &scales = std::nullopt) const;
 
     const std::string &debugName() const;
 
@@ -123,6 +127,7 @@ class Tensor {
     bool _descriptorBufferCaptureReplay{false};
 #ifdef VK_ARM_tensors2
     std::optional<BlockScalingInfo> _blockScaling;
+    std::optional<BlockScaledTensorDescription> _blockScaledDescription;
     std::shared_ptr<ResourceMemoryManager> _scaleMemoryManager;
     vk::DeviceSize _scaleSize{0};
 #endif

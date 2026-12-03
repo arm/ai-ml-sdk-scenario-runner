@@ -69,6 +69,9 @@ class ScenarioImpl final : public Scenario {
     TensorData download(TensorId id) const override;
 
   private:
+    using VgfBindings = std::vector<std::vector<TypedBinding>>;
+    using ResolvedVgfBindings = std::unordered_map<size_t, VgfBindings>;
+
     friend const Image &detail::getScenarioImage(const Scenario &scenario, ImageId id);
     friend std::unique_ptr<Scenario> detail::createScenario(const ScenarioOptions &options,
                                                             detail::ScenarioBuildData buildData);
@@ -77,7 +80,7 @@ class ScenarioImpl final : public Scenario {
 
     void runIteration(int iteration, int repeatCount, bool dryRun);
     void createComputePipeline(const DispatchComputeData &dispatchCompute, uint32_t &nQueries);
-    void createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries);
+    void createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries, const VgfBindings &bindings);
     void createDataGraphBinaryPipeline(const DispatchDataGraphBinaryData &dispatchDataGraphBinary, uint32_t &nQueries);
     void createDataGraphPipeline(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries);
     void createFragmentPipeline(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries);
@@ -88,10 +91,10 @@ class ScenarioImpl final : public Scenario {
     void initializeResourceData();
     void setupVgfResources();
     std::optional<Tiling> resolveAliasedTiling(MemoryResourceId resource) const;
-    void setupResources();
+    ResolvedVgfBindings setupResources();
     void createRuntimeResources();
     void createRuntimeBarriers();
-    void setupRuntimeCommands();
+    void setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindings);
     std::shared_ptr<WorkloadRuntime> workloadRuntime();
 
     workloadlib::SessionOptions workloadSessionOptions() const;
@@ -322,9 +325,9 @@ ScenarioImpl::ScenarioImpl(const ScenarioOptions &opts, detail::ScenarioBuildDat
       _resources{std::move(buildData.resources)}, _resourceIds{std::move(buildData.resourceIds)},
       _initializations{std::move(buildData.initializations)}, _outputs{std::move(buildData.outputs)},
       _commands{std::move(buildData.commands)}, _compute(_ctx), _groupManager{std::move(buildData.groupManager)} {
-    setupResources();
+    auto resolvedBindings = setupResources();
     initializeResourceData();
-    setupRuntimeCommands();
+    setupRuntimeCommands(resolvedBindings);
 }
 
 BufferId ScenarioImpl::getBufferId(std::string_view uid) const {
@@ -487,10 +490,7 @@ void ScenarioImpl::initializeResourceData() {
             process(resource, [&] { upload(resource.id, {resource.data.data.data(), resource.data.data.size()}); });
         },
         [&](const detail::TensorInitialization &resource) {
-            process(resource, [&] {
-                upload(resource.id, {resource.data.data.data(), resource.data.data.size(), resource.data.shape,
-                                     resource.data.format});
-            });
+            process(resource, [&] { upload(resource.id, resource.data.view()); });
         },
         [&](const detail::ImageInitialization &resource) {
             process(resource, [&] {
@@ -545,7 +545,7 @@ void ScenarioImpl::setupVgfResources() {
             auto &aliasGroupIds = vgfMemoryGroupIds[vgf];
             const auto group = getOrCreateMemoryGroup(_groupManager, aliasGroupIds, aliasGroupId);
             for (const auto &resourceId : resourceIds) {
-                _groupManager.addResourceToGroup(group, resourceId);
+                detail::addResourceToMemoryGroup(_groupManager, _resources, group, resourceId);
             }
         }
 
@@ -558,7 +558,7 @@ void ScenarioImpl::setupVgfResources() {
             const auto resourceId = binding.resource;
             auto &aliasGroupIds = vgfMemoryGroupIds[vgf];
             const auto group = getOrCreateMemoryGroup(_groupManager, aliasGroupIds, *aliasGroupId);
-            _groupManager.addResourceToGroup(group, resourceId);
+            detail::addResourceToMemoryGroup(_groupManager, _resources, group, resourceId);
         }
     };
 
@@ -608,10 +608,20 @@ std::optional<Tiling> ScenarioImpl::resolveAliasedTiling(MemoryResourceId resour
     return resolved;
 }
 
-void ScenarioImpl::setupResources() {
+ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
     setupVgfResources();
     _groupManager.finalize();
     createRuntimeResources();
+
+    // Validate scaled resources before any resource memory is allocated.
+#ifdef VK_ARM_tensors2
+    for (const auto &initialization : _initializations) {
+        if (const auto *tensor = std::get_if<detail::TensorInitialization>(&initialization);
+            tensor && (_dataManager.getTensor(tensor->id).blockScaling() || tensor->data.blockScaling)) {
+            _dataManager.getTensor(tensor->id).validateUpload(tensor->data.view());
+        }
+    }
+#endif
 
     // Setup aliasing resources, foundation before accessing tensors
     for (const auto &entry : _resources.buffers()) {
@@ -633,6 +643,20 @@ void ScenarioImpl::setupResources() {
     for (const auto &entry : _resources.tensors()) {
         const auto id = entry.id;
         _dataManager.getTensorMut(id).setup(_ctx, _groupManager.getMemoryManager(id));
+    }
+
+    // Resolve bindings after setup has finalized resource metadata, but before allocating memory.
+    // Keep results per dispatch: the same VGF can use different external resources.
+    ResolvedVgfBindings resolvedBindings;
+    for (size_t commandIndex = 0; commandIndex < _commands.size(); ++commandIndex) {
+        if (const auto *dispatch = std::get_if<DispatchVgfData>(&_commands[commandIndex])) {
+            const auto &vgfView = _dataManager.getVgfView(dispatch->vgf);
+            auto &bindings = resolvedBindings[commandIndex];
+            const auto &intermediates = _vgfResourceCreationResults.at(dispatch->vgf).intermediateResources;
+            for (uint32_t segment = 0; segment < vgfView.getNumSegments(); ++segment) {
+                bindings.push_back(vgfView.resolveBindings(segment, _dataManager, dispatch->bindings, intermediates));
+            }
+        }
     }
 
     detail::validateAliasedResourceTiling(_groupManager.getGroups(), _resources, [&](const MemoryResourceId &id) {
@@ -657,6 +681,7 @@ void ScenarioImpl::setupResources() {
     for (const auto &entry : _resources.buffers()) {
         _dataManager.getBufferMut(entry.id).allocateMemory(_ctx);
     }
+    return resolvedBindings;
 }
 
 std::shared_ptr<WorkloadRuntime> ScenarioImpl::workloadRuntime() {
@@ -701,7 +726,7 @@ void ScenarioImpl::checkWorkloadPipelineCache(const workloadlib::Session &sessio
     }
 }
 
-void ScenarioImpl::setupRuntimeCommands() {
+void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindings) {
     if (_opts.enablePipelineCaching) {
         mlsdk::logging::info("Load Pipeline Cache");
         PerfCounterGuard guard(_perfCounters, "Load Pipeline Cache.", "Load Pipeline Cache");
@@ -712,6 +737,7 @@ void ScenarioImpl::setupRuntimeCommands() {
     mlsdk::logging::info("Setup commands");
 
     uint32_t nQueries = 0;
+    size_t commandIndex = 0;
     const auto setupCommand = Overloaded{
         [&](const DispatchComputeData &data) { createComputePipeline(data, nQueries); },
         [&](const PipelineBarrierData &data) {
@@ -728,7 +754,7 @@ void ScenarioImpl::setupRuntimeCommands() {
             }
             _compute.registerPipelineBarrier(data, _dataManager, std::move(imageLayouts));
         },
-        [&](const DispatchVgfData &data) { createVgfPipeline(data, nQueries); },
+        [&](const DispatchVgfData &data) { createVgfPipeline(data, nQueries, resolvedBindings.at(commandIndex)); },
         [&](const DispatchDataGraphBinaryData &data) { createDataGraphBinaryPipeline(data, nQueries); },
         [&](const DispatchDataGraphData &data) { createDataGraphPipeline(data, nQueries); },
         [&](const DispatchFragmentData &data) { createFragmentPipeline(data, nQueries); },
@@ -746,6 +772,7 @@ void ScenarioImpl::setupRuntimeCommands() {
     };
     for (const auto &command : _commands) {
         std::visit(setupCommand, command);
+        ++commandIndex;
     }
     if (_pipelineCache) {
         PerfCounterGuard guard(_perfCounters, "Save Pipeline Cache (setup)", "Save Pipeline Cache", false);
@@ -897,20 +924,18 @@ void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFr
     mlsdk::logging::debug("Graphics Pipeline: " + fragmentShaderInfo.debugName + " created");
 }
 
-void ScenarioImpl::createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries) {
+void ScenarioImpl::createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
+                                     const VgfBindings &bindings) {
     const VgfView &vgfView = _dataManager.getVgfView(dispatchVgf.vgf);
     validateVgfBinaryDispatch(vgfView, dispatchVgf, _opts.failOnPipelineCacheMiss);
 
     for (uint32_t segmentIndex = 0; segmentIndex < vgfView.getNumSegments(); ++segmentIndex) {
-        const auto &intermediates = _vgfResourceCreationResults.at(dispatchVgf.vgf).intermediateResources;
-        const auto &sequenceBindings =
-            vgfView.resolveBindings(segmentIndex, _dataManager, dispatchVgf.bindings, intermediates);
         auto moduleName = vgfView.getModuleName(segmentIndex);
         PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + moduleName, "Pipeline Setup");
         const auto binaryForSegment = dispatchVgf.dataGraphBinaries.find(segmentIndex);
         const auto *binaryData =
             binaryForSegment == dispatchVgf.dataGraphBinaries.end() ? nullptr : &binaryForSegment->second;
-        createPipeline(segmentIndex, sequenceBindings, vgfView, dispatchVgf, binaryData, nQueries);
+        createPipeline(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, nQueries);
     }
 }
 
@@ -1131,7 +1156,7 @@ void ScenarioImpl::saveResults(bool dryRun) {
                            [&](const BufferId id) { _dataManager.getBuffer(id).store(_ctx, output.destination); },
                            [&](const TensorId id) {
                                transitionTensorAliases(id);
-                               _dataManager.getTensor(id).store(_ctx, output.destination);
+                               _dataManager.getTensor(id).store(_ctx, output.destination, output.scalesDestination);
                            },
                            [&](const ImageId id) { _dataManager.getImageMut(id).store(_ctx, output.destination); },
                            [&](const auto) {

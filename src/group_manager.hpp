@@ -48,4 +48,11 @@ class GroupManager {
     std::unordered_map<MemoryGroupId, std::shared_ptr<ResourceMemoryManager>> _groupMemoryManagers;
 };
 
+class ResourceManager;
+
+namespace detail {
+void addResourceToMemoryGroup(GroupManager &groups, const ResourceManager &resources, MemoryGroupId group,
+                              MemoryResourceId resource);
+} // namespace detail
+
 } // namespace mlsdk::scenariorunner

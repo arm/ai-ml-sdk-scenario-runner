@@ -52,20 +52,10 @@ ImageId ScenarioBuilderImpl::addImage(ImageInfo &&info) {
                        static_cast<ImageId (ResourceManager::*)(ImageInfo &&)>(&ResourceManager::addImage));
 }
 TensorId ScenarioBuilderImpl::addTensor(const TensorInfo &info) {
-#ifdef VK_ARM_tensors2
-    if (info.blockScaling) {
-        throw std::runtime_error("Tensor block_scaling is not supported: " + info.debugName);
-    }
-#endif
     return addResource(_data, _built, info,
                        static_cast<TensorId (ResourceManager::*)(const TensorInfo &)>(&ResourceManager::addTensor));
 }
 TensorId ScenarioBuilderImpl::addTensor(TensorInfo &&info) {
-#ifdef VK_ARM_tensors2
-    if (info.blockScaling) {
-        throw std::runtime_error("Tensor block_scaling is not supported: " + info.debugName);
-    }
-#endif
     return addResource(_data, _built, std::move(info),
                        static_cast<TensorId (ResourceManager::*)(TensorInfo &&)>(&ResourceManager::addTensor));
 }
@@ -149,7 +139,7 @@ void ScenarioBuilderImpl::addResourceToMemoryGroup(MemoryGroupId group, MemoryRe
     ensureMutable();
     validateGroup(group);
     validateMemoryResource(resource);
-    _data.groupManager.addResourceToGroup(group, resource);
+    detail::addResourceToMemoryGroup(_data.groupManager, _data.resources, group, resource);
 }
 
 void ScenarioBuilderImpl::validateBinding(const TypedBinding &binding) const {
@@ -216,6 +206,11 @@ void ScenarioBuilderImpl::addDispatchDataGraph(DispatchDataGraphData command) {
     requireResource(_data.resources, command.graphShader, "Shader");
     for (const auto &binding : command.bindings) {
         validateBinding(binding);
+#ifdef VK_ARM_tensors2
+        if (const auto *id = std::get_if<TensorId>(&binding.resource); id && _data.resources.get(*id).blockScaling) {
+            throw std::runtime_error("Block-scaled standalone Workload Library graphs are not supported");
+        }
+#endif
     }
     for (const auto constant : command.graphConstants) {
         requireResource(_data.resources, constant, "Graph constant");

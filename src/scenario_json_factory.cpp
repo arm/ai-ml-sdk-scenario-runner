@@ -826,6 +826,14 @@ void populate(const ScenarioOptions &options, const ScenarioSpec &scenarioSpec, 
         if (resource->getDestination().has_value()) {
             buildData.outputs.push_back({resolveTypedResourceId(resourceIds, resource->guid, resourceType(resource)),
                                          resource->getDestination().value(), resource->guidStr});
+#ifdef VK_ARM_tensors2
+            if (resource->resourceType == ResourceType::Tensor) {
+                const auto &tensor = static_cast<const TensorDesc &>(*resource);
+                if (tensor.blockScaling) {
+                    buildData.outputs.back().scalesDestination = tensor.blockScaling->dst;
+                }
+            }
+#endif
         }
     }
     buildData.resourceIds = std::move(resourceIds);

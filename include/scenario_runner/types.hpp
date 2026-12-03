@@ -144,7 +144,7 @@ struct TensorInfo {
     int64_t sparsityDimension{-1};
     /// Enable descriptor-buffer capture and replay for this tensor.
     bool descriptorBufferCaptureReplay{false};
-    /// Requested memory tiling; Unknown selects optimal, or linear when aliasing a buffer.
+    /// Requested memory tiling; Unknown selects linear for block scaling or buffer aliases, otherwise optimal.
     Tiling tiling{Tiling::Unknown};
     /// Byte offset within an aliased memory allocation.
     uint64_t memoryOffset{};

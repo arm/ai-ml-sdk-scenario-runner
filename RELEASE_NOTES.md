@@ -15,15 +15,16 @@
 ### Features
 
 - Support optimal tiling for image and tensor resources. Tiling is optimal by
-  default unless a buffer alias is present.
-- Added experimental internal FP8/E8M0 tensor storage and paired transfers
-  using two Vulkan® planes with `[32]` blocks.
+  default unless a buffer alias is present or the tensor is block-scaled.
+- Added experimental FP8/E8M0 block-scaled tensor creation and paired transfers
+  through C++ and scenario JSON, including unaliased VGF intermediates.
+  Requires Vulkan® tensors2 and `[32]` blocks.
 - Adapted file loading to the checked VGF `MemoryMap` API, preserving existing
   scenario errors, pipeline-cache policy, and borrowed-data lifetimes.
 - Added experimental submission of VGF MXFP/E8M0 graph constants through
   `VK_ARM_tensors2`, with values and scales retained in one constant payload.
 - Added schema validation for block-scaled tensor resources with separate value
-  and scale NumPy files. Public block-scaled tensor execution remains pending.
+  and scale NumPy files.
 - Added `VK_KHR_portability_enumeration` to the extensions accepted by
   `--disable-extension`.
 - Added experimental standalone data-graph-binary dispatch from a file-backed

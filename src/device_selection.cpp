@@ -146,6 +146,13 @@ DeviceRequirements getDeviceRequirements(const ScenarioBuildData &buildData, con
     if (tensors.begin() != tensors.end()) {
         requirements.capabilities |= DeviceCapability::Tensors;
     }
+#ifdef VK_ARM_tensors2
+    for (const auto &tensor : tensors) {
+        if (tensor.info.blockScaling) {
+            requirements.capabilities |= DeviceCapability::TensorBlockScaled;
+        }
+    }
+#endif
     if (scenarioOptions.shouldDumpNeuralDebugDatabase() || scenarioOptions.shouldDumpNeuralStatistics()) {
         requirements.capabilities |= DeviceCapability::DataGraphNeuralAcceleratorStatistics;
     }
@@ -189,6 +196,9 @@ DeviceRequirements getDeviceRequirements(const ScenarioBuildData &buildData, con
                            }
                            if (vgf.src->hasTensorIntermediates()) {
                                requirements.capabilities |= DeviceCapability::Tensors;
+                           }
+                           if (vgf.src->hasTensorIntermediates(/*scaledOnly=*/true)) {
+                               requirements.capabilities |= DeviceCapability::TensorBlockScaled;
                            }
                        },
                        [&](const DispatchDataGraphBinaryData &) {

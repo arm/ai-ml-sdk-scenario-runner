@@ -68,6 +68,7 @@ struct ResourceOutput {
     TypedResourceId id;
     std::string destination;
     std::string debugName;
+    std::optional<std::string> scalesDestination{std::nullopt};
 };
 
 struct ScenarioBuildData {
