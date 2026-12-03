@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vulkan/vulkan_format_traits.hpp>
 
@@ -37,7 +38,7 @@ std::vector<int64_t> tensorScaleShape(const std::vector<int64_t> &shape, const B
         throw std::runtime_error("Block shape must be nonempty and fit the tensor rank");
     }
     if (std::any_of(result.begin(), result.end(), [](int64_t dimension) { return dimension <= 0; })) {
-        throw std::runtime_error("Block-scaled file I/O requires positive tensor dimensions");
+        throw std::runtime_error("Block-scaled tensors require positive tensor dimensions");
     }
     const auto offset = shape.size() - scaling.blockShape.size();
     for (size_t i = 0; i < scaling.blockShape.size(); ++i) {
@@ -82,6 +83,21 @@ ScaledValueFileLayout scaledValueFileLayout(std::vector<int64_t> shape, vk::Form
     shape.back() = shape.back() / valuesPerGroup * bytesPerGroup;
     return {std::move(shape), vk::Format::eR8Uint};
 }
+
+uint64_t scaledValueSize(const std::vector<int64_t> &shape, vk::Format format) {
+    if (format != vk::Format::eR8SfloatFpencodingFloat8E4M3ARM &&
+        format != vk::Format::eR8SfloatFpencodingFloat8E5M2ARM) {
+        throw std::runtime_error("Block-scaled tensor execution supports FP8 values");
+    }
+    uint64_t size = 1;
+    for (const auto dimension : shape) {
+        if (dimension <= 0 || static_cast<uint64_t>(dimension) > std::numeric_limits<uint64_t>::max() / size) {
+            throw std::runtime_error("Invalid block-scaled tensor size");
+        }
+        size *= static_cast<uint64_t>(dimension);
+    }
+    return size;
+}
 #endif
 
 TensorData readTensorFile(const std::filesystem::path &path, vk::Format format) {
@@ -117,6 +133,20 @@ TensorData readTensorFile(const std::filesystem::path &path, vk::Format format) 
     return tensorData;
 }
 
+void writeStagingData(const ResourceMemoryManager &memory, uint64_t offset, uint64_t allocationSize, const void *data,
+                      size_t size) {
+    void *mapped = memory.mapStagingBufferMemory(offset, allocationSize);
+    std::memcpy(mapped, data, size);
+    memory.unmapStagingBufferMemory();
+}
+
+std::vector<std::byte> readStagingData(const ResourceMemoryManager &memory, uint64_t offset, uint64_t allocationSize,
+                                       uint64_t size) {
+    const auto *mapped = static_cast<const std::byte *>(memory.mapStagingBufferMemory(offset, allocationSize));
+    const ScopeExit<void()> unmap([&] { memory.unmapStagingBufferMemory(); });
+    return {mapped, mapped + size};
+}
+
 void copyTensor(const Context &ctx, vk::TensorARM source, vk::TensorARM destination, uint32_t rank) {
     auto pool = ctx.device().createCommandPool({{}, ctx.familyQueueIdx()});
     auto commands = ctx.device().allocateCommandBuffers({*pool, vk::CommandBufferLevel::ePrimary, 1});
@@ -138,15 +168,63 @@ void copyTensor(const Context &ctx, vk::TensorARM source, vk::TensorARM destinat
 }
 } // namespace
 
+#ifdef VK_ARM_tensors2
+BlockScaledTensorDescription::BlockScaledTensorDescription(const std::vector<int64_t> &shape, vk::Format format,
+                                                           const BlockScalingInfo &scaling, vk::TensorTilingARM tiling,
+                                                           vk::TensorUsageFlagsARM usage) {
+    if (scaling.blockShape != std::vector<uint32_t>{32}) {
+        throw std::runtime_error("Block-scaled tensor execution requires block shape [32]");
+    }
+    if (scaling.format != vk::Format::eR8UfloatFpencodingFloat8Unsignede8M0ARM) {
+        throw std::runtime_error("Block-scaled tensor execution requires E8M0 scales");
+    }
+    if (tiling != vk::TensorTilingARM::eLinear) {
+        throw std::runtime_error("Block-scaled tensor execution requires linear tiling");
+    }
+    scaleShape = tensorScaleShape(shape, scaling);
+    static_cast<void>(scaledValueSize(shape, format));
+    planes[0] =
+        vk::TensorDescriptionARM(tiling, format, static_cast<uint32_t>(shape.size()), shape.data(), nullptr, usage);
+    planes[1] = vk::TensorDescriptionARM(tiling, scaling.format, static_cast<uint32_t>(scaleShape.size()),
+                                         scaleShape.data(), nullptr, usage);
+}
+
+vk::BlockScaledTensorDescriptionARM BlockScaledTensorDescription::description() const {
+    static constexpr std::array types{vk::TensorPlaneARM::eValues, vk::TensorPlaneARM::eScales};
+    return {vk::TensorBlockScalingSchemeARM::ePlanarOcpMicroscaling, 2, types.data(), planes.data()};
+}
+#endif
+
 Tensor::Tensor(TensorInfo tensorInfo)
     : _debugName(std::move(tensorInfo.debugName)), _shape(std::move(tensorInfo.shape)), _dataType(tensorInfo.format),
       _tiling(resolveTiling(tensorInfo.tiling)), _memoryOffset(tensorInfo.memoryOffset),
-      _descriptorBufferCaptureReplay(tensorInfo.descriptorBufferCaptureReplay) {
+      _descriptorBufferCaptureReplay(tensorInfo.descriptorBufferCaptureReplay)
+#ifdef VK_ARM_tensors2
+      ,
+      _blockScaling(std::move(tensorInfo.blockScaling))
+#endif
+{
+#ifdef VK_ARM_tensors2
+    if (_blockScaling) {
+        if (tensorInfo.sparsityDimension != -1 || _descriptorBufferCaptureReplay) {
+            throw std::runtime_error("Block-scaled tensors require dense storage without capture replay");
+        }
+        return;
+    }
+#endif
     rejectUnsupportedMXFPFormats(_dataType);
 }
 
 void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> memoryManager) {
     _memoryManager = std::move(memoryManager);
+#ifdef VK_ARM_tensors2
+    if (_blockScaling && _memoryManager->isShared()) {
+        throw std::runtime_error("Block-scaled tensor aliasing is not supported");
+    }
+    if (_blockScaling && !ctx._optionals.tensor_block_scaled) {
+        throw std::runtime_error("Block-scaled tensors require VK_ARM_tensors2 and tensorBlockScaled");
+    }
+#endif
 
     // implicitly convert rank=[] to rank=[1]
     if (_shape.empty()) {
@@ -222,11 +300,27 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
     }
 
     vk::TensorCreateInfoARM createInfo(flags, &description, vk::SharingMode::eExclusive);
+#ifdef VK_ARM_tensors2
+    std::optional<BlockScaledTensorDescription> scaled;
+    vk::BlockScaledTensorDescriptionARM scaledDescription;
+    if (_blockScaling) {
+        scaled.emplace(_shape, _dataType, *_blockScaling, _tiling, _usageFlags);
+        scaledDescription = scaled->description();
+        createInfo.pDescription = nullptr;
+        createInfo.pNext = &scaledDescription;
+    }
+#endif
     _tensor = vk::raii::TensorARM(ctx.device(), createInfo);
 
     trySetVkRaiiObjectDebugName(ctx, _tensor, _debugName);
 
     vk::TensorMemoryRequirementsInfoARM memInfo(*_tensor);
+#ifdef VK_ARM_tensors2
+    vk::TensorPlaneInfoARM planeInfo(0);
+    if (_blockScaling) {
+        memInfo.pNext = &planeInfo;
+    }
+#endif
     vk::MemoryRequirements2 memreqs = ctx.device().getTensorMemoryRequirementsARM(memInfo);
 
     if (_usageFlags & vk::TensorUsageFlagBitsARM::eImageAliasing) {
@@ -237,13 +331,33 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
     _memoryManager->updateMemSize(memreqs.memoryRequirements.size + _memoryManager->getSubresourceOffset() +
                                   _memoryOffset);
     _memoryManager->updateMemType(memreqs.memoryRequirements.memoryTypeBits);
+#ifdef VK_ARM_tensors2
+    if (_blockScaling) {
+        planeInfo.planeIndex = 1;
+        const auto scaleRequirements = ctx.device().getTensorMemoryRequirementsARM(memInfo).memoryRequirements;
+        _scaleSize = scaleRequirements.size;
+        if (_size < dataSize() || _scaleSize < totalElementsFromShape(scaled->scaleShape)) {
+            throw std::runtime_error("Tensor plane memory requirements are smaller than the logical payload");
+        }
+        _scaleMemoryManager = std::make_shared<ResourceMemoryManager>();
+        _scaleMemoryManager->updateMemSize(_scaleSize);
+        _scaleMemoryManager->updateMemType(scaleRequirements.memoryTypeBits);
+    }
+#endif
 }
 
 const vk::TensorARM &Tensor::tensor() const { return *_tensor; }
 
 const vk::TensorViewARM &Tensor::tensorView() const { return *_tensorView; }
 
-uint64_t Tensor::dataSize() const { return elementSizeFromVkFormat(_dataType) * totalElementsFromShape(_shape); }
+uint64_t Tensor::dataSize() const {
+#ifdef VK_ARM_tensors2
+    if (_blockScaling) {
+        return scaledValueSize(_shape, _dataType);
+    }
+#endif
+    return elementSizeFromVkFormat(_dataType) * totalElementsFromShape(_shape);
+}
 
 vk::Format Tensor::dataType() const { return _dataType; }
 
@@ -260,9 +374,21 @@ void Tensor::allocateMemory(const Context &ctx) {
     }
 
     // Bind tensor to memory
-    const vk::BindTensorMemoryInfoARM bindInfo(*_tensor, *_memoryManager->getDeviceMemory(),
-                                               _memoryManager->getSubresourceOffset() + _memoryOffset);
-    ctx.device().bindTensorMemoryARM(vk::ArrayProxy<vk::BindTensorMemoryInfoARM>(bindInfo));
+    vk::BindTensorMemoryInfoARM bindInfo(*_tensor, *_memoryManager->getDeviceMemory(),
+                                         _memoryManager->getSubresourceOffset() + _memoryOffset);
+#ifdef VK_ARM_tensors2
+    if (_blockScaling) {
+        _scaleMemoryManager->allocateDeviceMemory(ctx, vk::MemoryPropertyFlagBits::eDeviceLocal);
+        const std::array selectors{vk::TensorPlaneInfoARM(0), vk::TensorPlaneInfoARM(1)};
+        bindInfo.pNext = selectors.data();
+        vk::BindTensorMemoryInfoARM scaleBinding(*_tensor, *_scaleMemoryManager->getDeviceMemory(), 0, &selectors[1]);
+        const std::array bindings{bindInfo, scaleBinding};
+        ctx.device().bindTensorMemoryARM(bindings);
+    } else
+#endif
+    {
+        ctx.device().bindTensorMemoryARM(vk::ArrayProxy<vk::BindTensorMemoryInfoARM>(bindInfo));
+    }
 
     // Create tensor view
     _tensorView = vk::raii::TensorViewARM(ctx.device(), {vk::TensorViewCreateFlagsARM(), *_tensor, _dataType});
@@ -279,9 +405,7 @@ void Tensor::fill(const void *data, size_t size) const {
                                  std::to_string(size));
     }
     const auto stagingOffset = _memoryManager->getSubresourceOffset() + _memoryOffset;
-    void *pStagingMemory = _memoryManager->mapStagingBufferMemory(stagingOffset, _size);
-    std::memcpy(pStagingMemory, data, size);
-    _memoryManager->unmapStagingBufferMemory();
+    writeStagingData(*_memoryManager, stagingOffset, _size, data, size);
 }
 
 void Tensor::fillZero() const {
@@ -291,7 +415,7 @@ void Tensor::fillZero() const {
     _memoryManager->unmapStagingBufferMemory();
 }
 
-void Tensor::upload(const Context &ctx, const TensorDataView &data) const {
+void Tensor::validateUpload(const TensorDataView &data) const {
     // Validate shape; allow 0-d input when rank was converted to [1]
     bool shapesMatch = (data.shape == _shape) || (_rankConverted && data.shape.empty());
     if (!shapesMatch) {
@@ -302,11 +426,33 @@ void Tensor::upload(const Context &ctx, const TensorDataView &data) const {
         throw std::runtime_error("Tensor::upload: provided format does not match tensor format");
     }
 
-    const uint64_t expectedSize = elementSizeFromVkFormat(_dataType) * totalElementsFromShape(_shape);
+    const uint64_t expectedSize = dataSize();
     if (data.size != expectedSize) {
         throw std::runtime_error("Tensor::upload: size does not match logical data size");
     }
+#ifdef VK_ARM_tensors2
+    if (_blockScaling.has_value() != data.blockScaling.has_value() ||
+        (_blockScaling && (_blockScaling->blockShape != data.blockScaling->blockShape ||
+                           _blockScaling->format != data.blockScaling->format))) {
+        throw std::runtime_error("Tensor::upload: block scaling metadata does not match tensor");
+    }
+    if (_blockScaling) {
+        if (!data.data) {
+            throw std::runtime_error("Tensor::upload: missing value payload");
+        }
+        const auto scaleSize = totalElementsFromShape(tensorScaleShape(_shape, *_blockScaling));
+        if (data.scales.size != scaleSize || !data.scales.data) {
+            throw std::runtime_error("Tensor::upload: missing or incorrectly sized scale payload");
+        }
+    } else
+#endif
+        if (data.scales.size != 0) {
+        throw std::runtime_error("Tensor::upload: ordinary tensors do not have a scale payload");
+    }
+}
 
+void Tensor::upload(const Context &ctx, const TensorDataView &data) const {
+    validateUpload(data);
     if (_tiling == vk::TensorTilingARM::eOptimal) {
         Tensor staging(TensorInfo{_debugName + " staging", _shape, _dataType, -1, false, Tiling::Linear});
         staging.setup(ctx);
@@ -317,6 +463,12 @@ void Tensor::upload(const Context &ctx, const TensorDataView &data) const {
     }
 
     uploadLinearData(ctx, data.data, data.size);
+#ifdef VK_ARM_tensors2
+    if (_blockScaling) {
+        writeStagingData(*_scaleMemoryManager, 0, _scaleSize, data.scales.data, data.scales.size);
+        _scaleMemoryManager->uploadData(ctx, 0, _scaleSize);
+    }
+#endif
 }
 
 void Tensor::uploadLinearData(const Context &ctx, const void *data, size_t size) const {
@@ -331,6 +483,14 @@ TensorData Tensor::download(const Context &ctx) const {
         tensorData.shape = _shape;
     }
     tensorData.format = _dataType;
+#ifdef VK_ARM_tensors2
+    tensorData.blockScaling = _blockScaling;
+    if (_blockScaling) {
+        _scaleMemoryManager->downloadData(ctx, 0, _scaleSize);
+        tensorData.scales = readStagingData(*_scaleMemoryManager, 0, _scaleSize,
+                                            totalElementsFromShape(tensorScaleShape(_shape, *_blockScaling)));
+    }
+#endif
     return tensorData;
 }
 
@@ -347,19 +507,16 @@ std::vector<std::byte> Tensor::getTensorData(const Context &ctx) const {
 }
 
 std::vector<std::byte> Tensor::getLinearTensorData(const Context &ctx) const {
-    _memoryManager->downloadData(ctx, _memoryManager->getSubresourceOffset() + _memoryOffset, _size);
-
-    const ScopeExit<void()> onScopeExitRun([&]() { _memoryManager->unmapStagingBufferMemory(); });
-
-    // 1) map the GPU memory
-    const auto *mapped = static_cast<std::byte *>(
-        _memoryManager->mapStagingBufferMemory(_memoryManager->getSubresourceOffset() + _memoryOffset, _size));
+    const auto offset = _memoryManager->getSubresourceOffset() + _memoryOffset;
+    _memoryManager->downloadData(ctx, offset, _size);
     const auto dSize = dataSize();
 
     std::vector<std::byte> out;
-    // 2) If padded/tiled (_size != dataSize) *and* a 4D tensor with strides,
+    // If padded/tiled (_size != dataSize) *and* a 4D tensor with strides,
     //    walk element-by-element using those strides to lay out the data correctly
     if (_size != dSize && _shape.size() == _strides.size() && _shape.size() == 4) {
+        const auto *mapped = static_cast<const std::byte *>(_memoryManager->mapStagingBufferMemory(offset, _size));
+        const ScopeExit<void()> unmap([&] { _memoryManager->unmapStagingBufferMemory(); });
         out.reserve(dSize);
         const int64_t elementSize{elementSizeFromVkFormat(dataType())};
         for (int64_t a = 0; a < _shape[0]; ++a) {
@@ -381,9 +538,7 @@ std::vector<std::byte> Tensor::getLinearTensorData(const Context &ctx) const {
                                     " is different from allocated memory size " + std::to_string(_size));
         }
 
-        // 3) Otherwise data is contiguous: bulk copy
-        out.resize(dSize);
-        std::memcpy(out.data(), mapped, dSize);
+        out = readStagingData(*_memoryManager, offset, _size, dSize);
     }
 
     return out;

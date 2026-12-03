@@ -27,6 +27,7 @@ add_executable(ScenarioRunnerTests
   raw_data_tests.cpp
   resource_manager_tests.cpp
   scenario_tests.cpp
+  scaled_tensor_tests.cpp
   tensor_tests.cpp
   vgf_binding_map_tests.cpp
   vgf_configuration_integration_tests.cpp

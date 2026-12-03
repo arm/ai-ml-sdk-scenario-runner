@@ -38,6 +38,12 @@ struct TensorDataView {
     std::vector<int64_t> shape;
     /// @brief Tensor format to validate, or std::nullopt to omit format validation.
     std::optional<vk::Format> format{std::nullopt};
+#ifdef VK_ARM_tensors2
+    /// @brief Shared-scale metadata; must match the destination tensor.
+    std::optional<BlockScalingInfo> blockScaling{std::nullopt};
+#endif
+    /// @brief Encoded scale bytes, required for a block-scaled tensor.
+    BufferDataView scales{};
 };
 
 /// @brief Owning tensor contents and metadata for downloads and host file I/O.
@@ -54,6 +60,16 @@ struct TensorData {
 #endif
     /// @brief Encoded shared scales, empty for an ordinary tensor.
     std::vector<std::byte> scales;
+
+    /// @brief Borrow both payloads for an upload. This object must outlive the view.
+    TensorDataView view() const {
+        TensorDataView result{data.data(), data.size(), shape, format};
+#ifdef VK_ARM_tensors2
+        result.blockScaling = blockScaling;
+#endif
+        result.scales = {scales.data(), scales.size()};
+        return result;
+    }
 };
 
 /// @brief Non-owning bytes and optional metadata used to upload an image.

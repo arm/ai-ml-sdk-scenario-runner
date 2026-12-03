@@ -11,6 +11,7 @@
 #include "context.hpp"
 #include "vulkan_memory_manager.hpp"
 
+#include <array>
 #include <filesystem>
 
 namespace mlsdk::scenariorunner {
@@ -23,6 +24,18 @@ TensorData loadTensorData(const TensorDesc &desc);
 /// @brief Write ordinary or paired value/scale NumPy files.
 void writeTensorFiles(const TensorData &data, const std::filesystem::path &values,
                       const std::optional<std::filesystem::path> &scales = std::nullopt);
+
+#ifdef VK_ARM_tensors2
+// Own the scale dimensions while Vulkan consumes the two plane descriptions.
+// The logical value shape must outlive this object; retrieve description() after any move.
+struct BlockScaledTensorDescription {
+    BlockScaledTensorDescription(const std::vector<int64_t> &shape, vk::Format format, const BlockScalingInfo &scaling,
+                                 vk::TensorTilingARM tiling, vk::TensorUsageFlagsARM usage);
+    vk::BlockScaledTensorDescriptionARM description() const;
+    std::vector<int64_t> scaleShape;
+    std::array<vk::TensorDescriptionARM, 2> planes;
+};
+#endif
 
 class Tensor {
   public:
@@ -64,6 +77,10 @@ class Tensor {
 
     vk::TensorUsageFlagsARM usage() const { return _usageFlags; }
 
+#ifdef VK_ARM_tensors2
+    const std::optional<BlockScalingInfo> &blockScaling() const { return _blockScaling; }
+#endif
+
     /// \brief checks if tensor's shape has been converted from dims=[] to dims=[1]
     bool isRankConverted() const { return _rankConverted; };
 
@@ -77,6 +94,7 @@ class Tensor {
     /// \param ctx   Vulkan context
     /// \param data  Bytes + shape/format to upload
     void upload(const Context &ctx, const TensorDataView &data) const;
+    void validateUpload(const TensorDataView &data) const;
 
     /// \brief Download tensor data with shape and format metadata (device -> host)
     /// \param ctx Vulkan context
@@ -103,6 +121,11 @@ class Tensor {
     uint64_t _memoryOffset{0};
     bool _rankConverted{false};
     bool _descriptorBufferCaptureReplay{false};
+#ifdef VK_ARM_tensors2
+    std::optional<BlockScalingInfo> _blockScaling;
+    std::shared_ptr<ResourceMemoryManager> _scaleMemoryManager;
+    vk::DeviceSize _scaleSize{0};
+#endif
 
     Tensor createStagingTensor(const Context &ctx) const;
     void uploadLinearData(const Context &ctx, const void *data, size_t size) const;

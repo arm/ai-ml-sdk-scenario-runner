@@ -149,7 +149,7 @@ struct TensorInfo {
     /// Byte offset within an aliased memory allocation.
     uint64_t memoryOffset{};
 #ifdef VK_ARM_tensors2
-    /// Optional shared-scale metadata for host tensor file I/O.
+    /// Optional shared-scale metadata for a tensor with value and scale planes.
     std::optional<BlockScalingInfo> blockScaling{std::nullopt};
 #endif
 };
