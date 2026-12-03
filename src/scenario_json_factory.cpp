@@ -29,7 +29,7 @@ void resolveCommands(ScenarioBuilderImpl &builder, const ScenarioSpec &scenarioS
                      const std::unordered_map<Guid, TypedResourceId> &resourceIds);
 
 ImageLoadResult loadDataFromNPY(const std::string &filename, vk::Format dataType, const ImageLoadOptions &options) {
-    MemoryMap mapped(filename);
+    MemoryMap mapped = mapFile(filename);
     auto dataPtr = vgfutils::numpy::parse(mapped);
 
     if (dataPtr.shape.size() != 4) {
@@ -79,7 +79,7 @@ BufferData loadBufferData(const BufferDesc &desc) {
         return bufferData;
     }
 
-    MemoryMap mapped(desc.src.value());
+    MemoryMap mapped = mapFile(desc.src.value());
     const auto parsedData = vgfutils::numpy::parse(mapped);
     bufferData.data.resize(parsedData.size());
     std::memcpy(bufferData.data.data(), parsedData.ptr, parsedData.size());
@@ -184,7 +184,7 @@ struct ResourceInfoFactory {
         }
 
         GraphConstantInfo info(graphConstant.guidStr, getVkFormatFromString(graphConstant.format), graphConstant.dims);
-        MemoryMap mapped(graphConstant.src.value());
+        MemoryMap mapped = mapFile(graphConstant.src.value());
         const auto constantData = vgfutils::numpy::parse(mapped);
 
         if (constantData.shape.size() != info.dims.size()) {

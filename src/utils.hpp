@@ -10,14 +10,19 @@
 #include "context.hpp"
 
 #include "spirv-tools/libspirv.hpp"
+#include "vgf-utils/memory_map.hpp"
 #include "vgf-utils/numpy.hpp"
 #include "vulkan/vulkan_raii.hpp"
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
 
 namespace mlsdk::scenariorunner {
+
+/// Map an input file read-only; throw std::system_error with path context on failure.
+MemoryMap mapFile(const std::filesystem::path &filename);
 
 /// Add unsigned integers, rejecting wraparound.
 template <typename T> constexpr T checkedAdd(T first, T second) {

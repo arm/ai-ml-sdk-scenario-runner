@@ -5,6 +5,7 @@
 
 #include "pipeline_cache.hpp"
 #include "logging.hpp"
+#include "utils.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -55,14 +56,14 @@ PipelineCache::PipelineCache(const Context &ctx, const std::filesystem::path &pi
         if (std::filesystem::file_size(pipelineCachePath) == 0) {
             mlsdk::logging::warning("Pipeline Cache skipped: size invalid");
         } else {
-            auto cacheData = std::make_unique<MemoryMap>(pipelineCachePath.string());
+            auto cacheData = std::make_unique<MemoryMap>(mapFile(pipelineCachePath));
             auto props = ctx.physicalDevice().getProperties();
-            if (!isValidPipelineCache(cacheData->ptr(), cacheData->size(), props.vendorID, props.deviceID)) {
+            if (!isValidPipelineCache(cacheData->data(), cacheData->size(), props.vendorID, props.deviceID)) {
                 mlsdk::logging::warning("Pipeline Cache skipped: failed to validate.");
             } else {
                 _cacheData = std::move(cacheData);
                 cacheCreateInfo.initialDataSize = _cacheData->size();
-                cacheCreateInfo.pInitialData = _cacheData->ptr();
+                cacheCreateInfo.pInitialData = _cacheData->data();
                 mlsdk::logging::info("Pipeline Cache loaded and validated.");
             }
         }

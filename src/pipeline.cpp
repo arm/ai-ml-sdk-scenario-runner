@@ -477,8 +477,8 @@ Pipeline::Pipeline(const CommonArguments &args, const ExternalDataGraphBinary &b
                    vk::NeuralAcceleratorStatisticsModeARM neuralStatisticsMode)
     : _type{PipelineType::GraphCompute}, _debugName(args.debugName) {
     const auto &binary = dataManager.getRawData(binaryData.binary).mapping();
-    validateDataGraphBinaryHeader(static_cast<const uint8_t *>(binary.ptr()), binary.size());
-    if (reinterpret_cast<std::uintptr_t>(binary.ptr()) % args.ctx.dataGraphPipelineBinaryDataAlignment() != 0) {
+    validateDataGraphBinaryHeader(static_cast<const uint8_t *>(binary.data()), binary.size());
+    if (reinterpret_cast<std::uintptr_t>(binary.data()) % args.ctx.dataGraphPipelineBinaryDataAlignment() != 0) {
         throw std::runtime_error("Data graph binary mapping does not satisfy the device-required alignment");
     }
 
@@ -798,7 +798,7 @@ void Pipeline::buildDataGraphBinaryPipeline(const Context &ctx, const MemoryMap 
                                             bool useApplicationStorage, bool enableNeuralStatistics,
                                             vk::NeuralAcceleratorStatisticsModeARM neuralStatisticsMode) {
 #ifdef VK_ARM_data_graph_binaries
-    vk::DataGraphPipelineBinaryCreateInfoARM binaryInfo(useApplicationStorage, binary.size(), binary.ptr());
+    vk::DataGraphPipelineBinaryCreateInfoARM binaryInfo(useApplicationStorage, binary.size(), binary.data());
     vk::DataGraphPipelineIdentifierCreateInfoARM identifierInfo;
     if (identifier) {
         if (identifier->empty() || identifier->size() > std::numeric_limits<uint32_t>::max()) {

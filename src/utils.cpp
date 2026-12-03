@@ -20,8 +20,17 @@
 #include <fstream>
 #include <memory>
 #include <numeric>
+#include <system_error>
 
 namespace mlsdk::scenariorunner {
+
+MemoryMap mapFile(const std::filesystem::path &filename) {
+    MemoryMap mapped;
+    if (const auto error = MemoryMap::open(filename, mapped)) {
+        throw std::system_error(error, "Could not map input file " + filename.string());
+    }
+    return mapped;
+}
 
 uint32_t numComponentsFromVkFormat(vk::Format format) { return vk::componentCount(format); }
 

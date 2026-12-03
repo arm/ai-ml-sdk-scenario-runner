@@ -26,10 +26,20 @@ workloadlib::Workload VgfView::createWorkload() const {
     if (!resolvedMrtShapes.empty() || !shapedSpirvModules.empty()) {
         throw std::runtime_error("VGF shape inference requires workload-lib resource and module overrides");
     }
-    return workloadlib::Workload::fromVGF({static_cast<const std::byte *>(mapped->ptr()), mapped->size()});
+    return workloadlib::Workload::fromVGF({static_cast<const std::byte *>(mapped->data()), mapped->size()});
 }
 
 namespace {
+
+// Translate checked mapping errors at this component's existing error boundary.
+const void *mappedRange(const MemoryMap &mapping, size_t offset, size_t length) {
+    std::string_view bytes;
+    if (const auto error = mapping.view(offset, length, bytes)) {
+        throw std::system_error(error, "Mapped file range is out of bounds");
+    }
+    return bytes.data();
+}
+
 std::string_view categoryToSuffix(vgflib::ResourceCategory category) {
     switch (category) {
     case vgflib::ResourceCategory::INPUT:
@@ -252,8 +262,8 @@ VgfView::VgfView(std::string vgfFileName, std::unique_ptr<MemoryMap> mapped,
 
 VgfView VgfView::createVgfView(std::string vgfFile) {
 
-    auto mapped = std::make_unique<MemoryMap>(vgfFile);
-    auto headerDecoder = vgflib::CreateHeaderDecoder(mapped->ptr(), vgflib::HeaderSize(), mapped->size());
+    auto mapped = std::make_unique<MemoryMap>(mapFile(vgfFile));
+    auto headerDecoder = vgflib::CreateHeaderDecoder(mapped->data(), vgflib::HeaderSize(), mapped->size());
     if (!headerDecoder) {
         throw std::runtime_error("Invalid VGF header");
     }
@@ -270,21 +280,23 @@ VgfView VgfView::createVgfView(std::string vgfFile) {
     const auto constantsOffset = headerDecoder->GetConstantsOffset();
     const auto constantsSize = headerDecoder->GetConstantsSize();
 
-    auto moduleTableDecoder = vgflib::CreateModuleTableDecoder(mapped->ptr(moduleTableOffset), moduleTableSize);
+    auto moduleTableDecoder =
+        vgflib::CreateModuleTableDecoder(mappedRange(*mapped, moduleTableOffset, moduleTableSize), moduleTableSize);
     if (!moduleTableDecoder) {
         throw std::runtime_error("Invalid module table section");
     }
-    auto sequenceTableDecoder =
-        vgflib::CreateModelSequenceTableDecoder(mapped->ptr(sequenceTableOffset), sequenceTableSize);
+    auto sequenceTableDecoder = vgflib::CreateModelSequenceTableDecoder(
+        mappedRange(*mapped, sequenceTableOffset, sequenceTableSize), sequenceTableSize);
     if (!sequenceTableDecoder) {
         throw std::runtime_error("Invalid model sequence table section");
     }
-    auto resourceTableDecoder =
-        vgflib::CreateModelResourceTableDecoder(mapped->ptr(resourceTableOffset), resourceTableSize);
+    auto resourceTableDecoder = vgflib::CreateModelResourceTableDecoder(
+        mappedRange(*mapped, resourceTableOffset, resourceTableSize), resourceTableSize);
     if (!resourceTableDecoder) {
         throw std::runtime_error("Invalid model resource table section");
     }
-    auto constantTableDecoder = vgflib::CreateConstantDecoder(mapped->ptr(constantsOffset), constantsSize);
+    auto constantTableDecoder =
+        vgflib::CreateConstantDecoder(mappedRange(*mapped, constantsOffset, constantsSize), constantsSize);
     if (!constantTableDecoder) {
         throw std::runtime_error("Invalid constant section");
     }

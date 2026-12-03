@@ -101,11 +101,11 @@ uint64_t scaledValueSize(const std::vector<int64_t> &shape, vk::Format format) {
 #endif
 
 TensorData readTensorFile(const std::filesystem::path &path, vk::Format format) {
-    const MemoryMap mapped(path.string());
+    const MemoryMap mapped = mapFile(path);
     if (mapped.size() < 10) {
         throw std::runtime_error("Truncated tensor NumPy header");
     }
-    const auto *bytes = static_cast<const unsigned char *>(mapped.ptr());
+    const auto *bytes = static_cast<const unsigned char *>(mapped.data());
     const size_t prefixSize = bytes[6] == 1 ? 10 : 12;
     if (mapped.size() < prefixSize) {
         throw std::runtime_error("Truncated tensor NumPy header");
