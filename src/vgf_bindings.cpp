@@ -83,7 +83,9 @@ void VgfBindings::bind(workloadlib::BindingSet &bindings, const MemoryResolver &
             }
             info = memory(entry.binding.resource);
         }
-        adapter.bind(bindings, entry.resource, entry.binding, info);
+        // SR establishes General in command order. WL owns internal transitions
+        // and restores this reusable boundary layout after the whole workload.
+        adapter.bind(bindings, entry.resource, entry.binding, info, vk::ImageLayout::eGeneral);
     }
     for (const auto &[peer, byteOffset] : placements) {
         bindings.setAliasPeerOffset(peer, byteOffset);

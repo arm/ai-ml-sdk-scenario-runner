@@ -10,6 +10,8 @@
 
 #include "mlworkloadlib/binding_set.hpp"
 
+#include <optional>
+
 namespace mlsdk::scenariorunner {
 
 workloadlib::ResourceRequirements imageRequirements(const Image &image, const TypedBinding &binding,
@@ -23,12 +25,14 @@ class WorkloadBindings {
     explicit WorkloadBindings(const DataManager &resources) : _resources(resources) {}
     ~WorkloadBindings() = default;
 
-    /// SR owns image transitions and layout tracking. The adapter must ensure
-    /// SR establishes the workload's required layout before each recorded use.
+    /// SR owns boundary transitions and layout tracking. An image entry layout
+    /// asks WL to transition for its accesses and restore that layout afterward.
+    /// When omitted, SR establishes the workload's required layout before use.
     /// Standalone descriptions can explicitly require SR's General layout,
     /// including for sampled images. Supply memory information when required.
     void bind(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource, const TypedBinding &binding,
-              workloadlib::BoundMemoryInfo memory = {}) const;
+              workloadlib::BoundMemoryInfo memory = {},
+              std::optional<vk::ImageLayout> imageEntryLayout = std::nullopt) const;
 
   private:
     const DataManager &_resources;

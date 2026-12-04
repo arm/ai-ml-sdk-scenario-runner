@@ -39,7 +39,8 @@ workloadlib::ResourceRequirements imageRequirements(const Image &image, const Ty
 }
 
 void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource,
-                            const TypedBinding &binding, workloadlib::BoundMemoryInfo memory) const {
+                            const TypedBinding &binding, workloadlib::BoundMemoryInfo memory,
+                            std::optional<vk::ImageLayout> imageEntryLayout) const {
     if (resource.requirements().descriptorType() != binding.vkDescriptorType) {
         throw std::runtime_error("Scenario descriptor type does not match workload resource");
     }
@@ -61,9 +62,8 @@ void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::Reso
             info.sampler = image.sampler();
         }
         info.subresourceRange = imageSubresourceRange(image, binding);
-        // Leave layout unset to keep transitions and tracking in SR. Descriptors
-        // still use the workload's required layout; the adapter must ensure SR
-        // establishes it for every use, including repeats and mixed commands.
+        // An omitted layout retains the standalone adapter's caller-managed contract.
+        info.layout = imageEntryLayout;
         bindings.bindImage(resource, info);
         return;
     }
