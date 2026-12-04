@@ -92,6 +92,48 @@ TEST(ScaledTensor, PublicCppRoundTripRetainsBothPlanes) {
     EXPECT_EQ(scenario->download(id).scales, data.scales);
 }
 
+TEST(ScaledTensor, DeviceTransfersPreserveShapeAndScaleBytes) {
+    for (const auto &[format, blockBytes] : {std::pair{vk::Format::eOcpmxfp32SfloatBlockFpencodingFloat4E2M1ARM, 16u},
+                                             std::pair{vk::Format::eOcpmxfp32SfloatBlockFpencodingFloat6E2M3ARM, 24u},
+                                             std::pair{vk::Format::eOcpmxfp32SfloatBlockFpencodingFloat6E3M2ARM, 24u},
+                                             std::pair{vk::Format::eR8SfloatFpencodingMxint8ARM, 32u}}) {
+        for (size_t blocks : {1u, 2u}) {
+            SCOPED_TRACE(testing::Message() << vk::to_string(format) << " blocks=" << blocks);
+            auto info = scaledInfo(format);
+            info.shape = {static_cast<int64_t>(32 * blocks)};
+            auto builder = createScenarioBuilder();
+            const auto id = builder->addTensor(info);
+            auto scenario = builder->build(ScenarioOptions{});
+            auto data = payload();
+            data.shape = info.shape;
+            data.format = format;
+            data.scales.resize(blocks);
+            data.data.resize(blockBytes * blocks);
+            for (size_t i = 0; i < data.data.size(); ++i) {
+                data.data[i] = static_cast<std::byte>((i * 73 + 19) % 256);
+            }
+            scenario->upload(id, data.view());
+            auto invalid = data.view();
+            --invalid.size;
+            EXPECT_THROW(scenario->upload(id, invalid), std::runtime_error);
+            invalid = data.view();
+            --invalid.scales.size;
+            EXPECT_THROW(scenario->upload(id, invalid), std::runtime_error);
+            invalid = data.view();
+            invalid.blockScaling.reset();
+            expectError([&] { scenario->upload(id, invalid); }, "block scaling metadata");
+            const auto output = scenario->download(id);
+            EXPECT_EQ(output.data, data.data);
+            EXPECT_EQ(output.scales, data.scales);
+            EXPECT_EQ(output.shape, info.shape);
+            EXPECT_EQ(output.format, format);
+            ASSERT_TRUE(output.blockScaling);
+            EXPECT_EQ(output.blockScaling->blockShape, info.blockScaling->blockShape);
+            EXPECT_EQ(output.blockScaling->format, info.blockScaling->format);
+        }
+    }
+}
+
 TEST(ScaledTensor, QueriesAndBindsBothPlanesOfOneTensor) {
     Context context{ScenarioOptions{}, scaledRequirements()};
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)

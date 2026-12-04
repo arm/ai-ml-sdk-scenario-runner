@@ -71,6 +71,23 @@ def test_tensor_data_block_scaling_metadata(sr):
     assert tensor.block_scaling is None
 
 
+@pytest.mark.parametrize(
+    "format_name",
+    [
+        "Ocpmxfp32Float6E2M3Arm",
+        "Ocpmxfp32Float6E3M2Arm",
+        "Ocpmxfp32Float4E2M1Arm",
+        "R8MxInt8Arm",
+    ],
+)
+def test_block_scaled_value_format(sr, format_name):
+    if not hasattr(sr, "BlockScalingInfo"):
+        pytest.skip("Block scaling requires bindings built with VK_ARM_tensors2")
+    tensor = sr.TensorData()
+    tensor.format = getattr(sr.Format, format_name)
+    assert tensor.format.name == format_name
+
+
 def test_python_scenario_and_builder_types(sr):
     builder = sr.ScenarioBuilder()
     options = sr.ScenarioOptions()
