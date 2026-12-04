@@ -10,14 +10,32 @@
 #include <variant>
 
 namespace mlsdk::scenariorunner {
+namespace {
 
-vk::ImageSubresourceRange WorkloadBindings::imageSubresourceRange(const TypedBinding &binding) const {
-    const auto &image = _resources.getImage(std::get<ImageId>(binding.resource));
+vk::ImageSubresourceRange imageSubresourceRange(const Image &image, const TypedBinding &binding) {
     if (binding.lod && *binding.lod >= image.getInfo().mips) {
         throw std::runtime_error("Workload image binding mip level is out of range");
     }
     return {getImageAspectMaskForVkFormat(image.dataType()), binding.lod.value_or(0),
             binding.lod ? 1u : image.getInfo().mips, 0, 1};
+}
+
+} // namespace
+
+workloadlib::ResourceRequirements imageRequirements(const Image &image, const TypedBinding &binding,
+                                                    vk::ImageLayout layout, vk::ImageUsageFlags usage) {
+    const auto &shape = image.shape();
+    workloadlib::ResourceRequirements requirements;
+    requirements.kind = workloadlib::ResourceKind::Image;
+    requirements.descriptorType = binding.vkDescriptorType;
+    requirements.format = image.dataType();
+    requirements.image.usage = usage;
+    requirements.image.extent = vk::Extent3D(static_cast<uint32_t>(shape.at(1)), static_cast<uint32_t>(shape.at(2)),
+                                             static_cast<uint32_t>(shape.at(3)));
+    requirements.image.imageType = vk::ImageType::e2D;
+    requirements.image.requiredLayout = layout;
+    requirements.image.range = imageSubresourceRange(image, binding);
+    return requirements;
 }
 
 void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource,
@@ -42,7 +60,7 @@ void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::Reso
         if (resource.requirements().asImage().requiresSamplerBinding()) {
             info.sampler = image.sampler();
         }
-        info.subresourceRange = imageSubresourceRange(binding);
+        info.subresourceRange = imageSubresourceRange(image, binding);
         // Leave layout unset to keep transitions and tracking in SR. Descriptors
         // still use the workload's required layout; the adapter must ensure SR
         // establishes it for every use, including repeats and mixed commands.

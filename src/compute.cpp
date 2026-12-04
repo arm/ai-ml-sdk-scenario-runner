@@ -221,6 +221,18 @@ void Compute::_addDescriptorSets(const uint32_t baseDescriptorSetIdxGlobal, uint
     }
 }
 
+vk::ImageLayout Compute::descriptorImageLayout(const Image &image) const {
+    const auto layout = image.getImageLayout();
+    // A queued transition establishes the layout before this descriptor is accessed.
+    for (auto command = _commands.rbegin(); command != _commands.rend(); ++command) {
+        const auto *transition = std::get_if<ImageTransition>(&*command);
+        if (transition && transition->image == &image) {
+            return transition->layout;
+        }
+    }
+    return layout;
+}
+
 void Compute::_updateDescriptorSets(const vk::DescriptorSet &descSet, const TypedBinding &binding,
                                     const IResourceViewer &resourceViewer) {
     if (resourceViewer.hasBuffer()) {
@@ -243,16 +255,7 @@ void Compute::_updateDescriptorSets(const vk::DescriptorSet &descSet, const Type
         } else {
             imageView = image.imageView();
         }
-        auto layout = image.getImageLayout();
-        // A queued transition establishes the layout before this descriptor is accessed.
-        for (auto command = _commands.rbegin(); command != _commands.rend(); ++command) {
-            const auto *transition = std::get_if<ImageTransition>(&*command);
-            if (transition && transition->image == &image) {
-                layout = transition->layout;
-                break;
-            }
-        }
-        const vk::DescriptorImageInfo info(image.sampler(), imageView, layout);
+        const vk::DescriptorImageInfo info(image.sampler(), imageView, descriptorImageLayout(image));
         const vk::WriteDescriptorSet dwrite(descSet, static_cast<uint32_t>(binding.id), 0, 1, binding.vkDescriptorType,
                                             &info);
         _ctx.device().updateDescriptorSets(vk::ArrayProxy<vk::WriteDescriptorSet>(dwrite), {});

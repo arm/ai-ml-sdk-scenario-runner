@@ -953,13 +953,22 @@ void ScenarioImpl::createDataGraphBinaryPipeline(const DispatchDataGraphBinaryDa
 
     const auto &binary = _dataManager.getRawData(dispatchDataGraphBinary.binaryData.binary);
     PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + binary.debugName(), "Pipeline Setup");
-    const Compute::PipelineCreateArguments args{dispatchDataGraphBinary.debugName, dispatchDataGraphBinary.bindings,
-                                                nullptr};
-    _compute.createPipeline(args, dispatchDataGraphBinary.binaryData, _dataManager, _opts.shouldDumpNeuralStatistics(),
-                            _opts.neuralStatisticsMode);
+    auto options = workloadSessionOptions();
+    options.pipelineCache = nullptr;
+    options.collectPipelineCreationFeedback = false;
+    options.failOnCompileRequired = false;
+
+    std::shared_ptr<WorkloadExecution> execution;
+    try {
+        execution = prepareDataGraphBinary(workloadRuntime(), dispatchDataGraphBinary, _dataManager, _compute, options);
+    } catch (const std::exception &error) {
+        throw std::runtime_error("Data graph binary pipeline '" + dispatchDataGraphBinary.debugName +
+                                 "' preparation failed: " + error.what());
+    }
     _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-    _compute.registerPipelineFenced(_dataManager, dispatchDataGraphBinary.bindings, nullptr, 0,
-                                    dispatchDataGraphBinary.implicitBarrier);
+    _compute.registerWorkloadExecution(std::move(execution), dispatchDataGraphBinary.debugName,
+                                       {"DataGraphDispatch", dispatchDataGraphBinary.debugName},
+                                       dispatchDataGraphBinary.implicitBarrier);
     _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
     mlsdk::logging::debug("Graph Pipeline: " + binary.debugName() + " created");
 }
