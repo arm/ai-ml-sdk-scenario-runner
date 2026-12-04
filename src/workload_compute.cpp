@@ -34,17 +34,10 @@ workloadlib::ResourceRequirements resourceRequirements(const DataManager &resour
     case vk::DescriptorType::eStorageImage:
     case vk::DescriptorType::eCombinedImageSampler: {
         const auto &image = resources.getImage(std::get<ImageId>(binding.resource));
-        const auto &shape = image.shape();
-        requirements.format = image.dataType();
-        requirements.image.usage = binding.vkDescriptorType == vk::DescriptorType::eStorageImage
-                                       ? vk::ImageUsageFlagBits::eStorage
-                                       : vk::ImageUsageFlagBits::eSampled;
-        requirements.image.extent = vk::Extent3D(static_cast<uint32_t>(shape.at(1)), static_cast<uint32_t>(shape.at(2)),
-                                                 static_cast<uint32_t>(shape.at(3)));
-        requirements.image.imageType = vk::ImageType::e2D;
-        requirements.image.requiredLayout = image.getDispatchLayout();
-        requirements.image.range = WorkloadBindings(resources).imageSubresourceRange(binding);
-        break;
+        const auto usage = binding.vkDescriptorType == vk::DescriptorType::eStorageImage
+                               ? vk::ImageUsageFlagBits::eStorage
+                               : vk::ImageUsageFlagBits::eSampled;
+        return imageRequirements(image, binding, image.getDispatchLayout(), usage);
     }
     default:
         throw std::runtime_error("Unsupported standalone compute descriptor type");

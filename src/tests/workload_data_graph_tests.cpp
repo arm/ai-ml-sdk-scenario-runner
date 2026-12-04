@@ -636,6 +636,42 @@ TEST_F(WorkloadDataGraph, DescribesResolvedScalarShapeAndImageAliasStrides) {
     EXPECT_EQ(description.resources[1].resource.tensor.stride, (std::vector<int64_t>{128, 32, 4, 4}));
 }
 
+TEST(WorkloadDataGraphDescription, DescribesBinarySampledMipWithLatestQueuedLayout) {
+    Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
+    DataManager data;
+    const ImageId input{0};
+    ImageInfo info{};
+    info.debugName = "sampled_input";
+    info.shape = {1, 8, 4, 1};
+    info.format = vk::Format::eR8G8B8A8Unorm;
+    info.targetFormat = info.format;
+    info.isSampled = true;
+    info.mips = 3;
+    data.createImage(input, info);
+    auto &image = data.getImageMut(input);
+    image.setup(context);
+    image.allocateMemory(context);
+    image.transitionLayout(context, vk::ImageLayout::eShaderReadOnlyOptimal);
+
+    Compute compute(context);
+    compute.registerImageLayoutTransition(image, vk::ImageLayout::eTransferDstOptimal);
+    compute.registerImageLayoutTransition(image, vk::ImageLayout::eGeneral);
+    ASSERT_EQ(image.getImageLayout(), vk::ImageLayout::eShaderReadOnlyOptimal);
+
+    DispatchDataGraphBinaryData dispatch{RawDataId{0}};
+    dispatch.bindings = {{3, 5, input, 1u, vk::DescriptorType::eCombinedImageSampler}};
+    const auto description = describeDataGraphBinary(dispatch, data, compute);
+
+    EXPECT_EQ(description.module.codeKind, wl::ModuleCodeKind::ExternalDataGraphBinary);
+    ASSERT_EQ(description.resources.size(), 1u);
+    const auto &resource = description.resources.front();
+    EXPECT_EQ(resource.set, 3u);
+    EXPECT_EQ(resource.binding, 5u);
+    EXPECT_EQ(resource.resource.descriptorType, vk::DescriptorType::eCombinedImageSampler);
+    EXPECT_EQ(resource.resource.image.requiredLayout, vk::ImageLayout::eGeneral);
+    EXPECT_EQ(resource.resource.image.range, vk::ImageSubresourceRange(vk::ImageAspectFlagBits::eColor, 1, 1, 0, 1));
+}
+
 TEST(WorkloadDataGraphDescription, RejectsNonSpirvAndMissingCode) {
     ResourceManager resources;
     DataManager data;

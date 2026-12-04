@@ -58,6 +58,9 @@ class Compute {
     /// \brief Reset and setup resources
     void reset();
 
+    /// Return the layout at the end of the queued image transitions.
+    vk::ImageLayout descriptorImageLayout(const Image &image) const;
+
     /// Register a prepared workload in scenario order. SR retains submission,
     /// timestamps, debug labels and the optional trailing implicit barrier.
     /// The execution remains owned across command-buffer resets and repeats.
