@@ -11,6 +11,7 @@
 #include "glsl_compiler.hpp"
 #include "profiling_json_writer.hpp"
 #include "resource_manager.hpp"
+#include "scoped_dispatcher_hook.hpp"
 #include "utils.hpp"
 #include "workload_data_graph.hpp"
 #include "workload_graph_diagnostics.hpp"
@@ -197,6 +198,136 @@ class WorkloadProfiling : public WorkloadDataGraph, public testing::WithParamInt
     WorkloadProfiling() : WorkloadDataGraph(GetParam()) {}
 };
 
+class ProfilingRecorder {
+  public:
+    explicit ProfilingRecorder(const vk::raii::Device &device)
+        : timestamp_(device, &vk::raii::detail::DeviceDispatcher::vkCmdWriteTimestamp2, writeTimestamp),
+          barrier_(device, &vk::raii::detail::DeviceDispatcher::vkCmdPipelineBarrier2, pipelineBarrier),
+          beginLabel_(device, &vk::raii::detail::DeviceDispatcher::vkCmdBeginDebugUtilsLabelEXT, beginDebugLabel),
+          endLabel_(device, &vk::raii::detail::DeviceDispatcher::vkCmdEndDebugUtilsLabelEXT, endDebugLabel) {
+        if (active_) {
+            throw std::logic_error("A recorder of this kind is already active on this thread");
+        }
+        active_ = this;
+    }
+
+    ~ProfilingRecorder() { active_ = nullptr; }
+
+    ProfilingRecorder(const ProfilingRecorder &) = delete;
+    ProfilingRecorder &operator=(const ProfilingRecorder &) = delete;
+    ProfilingRecorder(ProfilingRecorder &&) = delete;
+    ProfilingRecorder &operator=(ProfilingRecorder &&) = delete;
+
+    enum class Kind { Timestamp, Barrier, BeginLabel, EndLabel };
+    struct Call {
+        Kind kind;
+        VkPipelineStageFlags2 stage = 0;
+        uint32_t query = 0;
+        // Explicit default allows aggregate initializers to omit the label.
+        std::string label{}; // NOLINT(readability-redundant-member-init)
+    };
+    std::vector<Call> takeCalls() { return std::exchange(calls_, {}); }
+
+  private:
+    std::vector<Call> calls_;
+    static VKAPI_ATTR void VKAPI_CALL writeTimestamp(VkCommandBuffer command, VkPipelineStageFlags2 stage,
+                                                     VkQueryPool pool, uint32_t query) {
+        auto &self = *active_;
+        self.calls_.push_back({Kind::Timestamp, stage, query});
+        self.timestamp_.original()(command, stage, pool, query);
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL pipelineBarrier(VkCommandBuffer command, const VkDependencyInfo *info) {
+        auto &self = *active_;
+        self.calls_.push_back({Kind::Barrier});
+        self.barrier_.original()(command, info);
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL beginDebugLabel(VkCommandBuffer command, const VkDebugUtilsLabelEXT *label) {
+        auto &self = *active_;
+        self.calls_.push_back({Kind::BeginLabel, 0, 0, label->pLabelName});
+        if (self.beginLabel_.original()) {
+            self.beginLabel_.original()(command, label);
+        }
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL endDebugLabel(VkCommandBuffer command) {
+        auto &self = *active_;
+        self.calls_.push_back({Kind::EndLabel});
+        if (self.endLabel_.original()) {
+            self.endLabel_.original()(command);
+        }
+    }
+
+    inline static thread_local ProfilingRecorder *active_ = nullptr;
+    test::ScopedDispatcherHook<PFN_vkCmdWriteTimestamp2> timestamp_;
+    test::ScopedDispatcherHook<PFN_vkCmdPipelineBarrier2> barrier_;
+    test::ScopedDispatcherHook<PFN_vkCmdBeginDebugUtilsLabelEXT> beginLabel_;
+    test::ScopedDispatcherHook<PFN_vkCmdEndDebugUtilsLabelEXT> endLabel_;
+};
+
+class GraphPropertiesMock {
+  public:
+    explicit GraphPropertiesMock(const vk::raii::Device &device)
+        : available_(device, &vk::raii::detail::DeviceDispatcher::vkGetDataGraphPipelineAvailablePropertiesARM,
+                     availableProperties),
+          property_(device, &vk::raii::detail::DeviceDispatcher::vkGetDataGraphPipelinePropertiesARM, queryProperties) {
+        if (active_) {
+            throw std::logic_error("A recorder of this kind is already active on this thread");
+        }
+        active_ = this;
+    }
+
+    ~GraphPropertiesMock() { active_ = nullptr; }
+
+    GraphPropertiesMock(const GraphPropertiesMock &) = delete;
+    GraphPropertiesMock &operator=(const GraphPropertiesMock &) = delete;
+    GraphPropertiesMock(GraphPropertiesMock &&) = delete;
+    GraphPropertiesMock &operator=(GraphPropertiesMock &&) = delete;
+
+    void capture(wl::Session &session, uint32_t executable, std::string value) {
+        payload_ = std::move(value);
+        session.dataGraphPipelineProperties(executable);
+        payload_.clear();
+    }
+
+  private:
+    std::map<VkPipeline, std::string> payloads_;
+    std::string payload_;
+    static VKAPI_ATTR VkResult VKAPI_CALL availableProperties(VkDevice, const VkDataGraphPipelineInfoARM *info,
+                                                              uint32_t *count,
+                                                              VkDataGraphPipelinePropertyARM *properties) {
+        auto &self = *active_;
+        if (!self.payload_.empty()) {
+            self.payloads_[info->dataGraphPipeline] = self.payload_;
+        }
+        *count = 1;
+        if (properties) {
+            properties[0] = static_cast<VkDataGraphPipelinePropertyARM>(0x7ffffffe);
+        }
+        return VK_SUCCESS;
+    }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL queryProperties(VkDevice, const VkDataGraphPipelineInfoARM *info,
+                                                          uint32_t count,
+                                                          VkDataGraphPipelinePropertyQueryResultARM *properties) {
+        auto &self = *active_;
+        const auto &value = self.payloads_.at(info->dataGraphPipeline);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (properties[i].pData) {
+                std::memcpy(properties[i].pData, value.data(), value.size());
+            }
+            properties[i].isText = VK_TRUE;
+            properties[i].dataSize = value.size();
+        }
+        return VK_SUCCESS;
+    }
+
+    inline static thread_local GraphPropertiesMock *active_ = nullptr;
+    test::ScopedDispatcherHook<PFN_vkGetDataGraphPipelineAvailablePropertiesARM> available_;
+    test::ScopedDispatcherHook<PFN_vkGetDataGraphPipelinePropertiesARM> property_;
+};
+
 TEST_F(WorkloadDataGraph, RecordsMaxpoolWithReorderedSparseBindings) {
     const auto input = addTensor({1, 16, 16, 16}, vk::Format::eR8Sint);
     const auto output = addTensor({1, 8, 8, 16}, vk::Format::eR8Sint, Tiling::Optimal);
@@ -269,65 +400,11 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
                          {2, 3, input, {}, vk::DescriptorType::eTensorARM}};
     const auto standalone = prepareStandaloneDataGraph(runtime, dispatch, resources, data);
 
-    // Observe public recording calls and forward them to the driver.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto &dispatcher = const_cast<vk::raii::detail::DeviceDispatcher &>(*context.device().getDispatcher());
-    static PFN_vkCmdWriteTimestamp2 timestamp;
-    static PFN_vkCmdPipelineBarrier2 barrier;
-    static PFN_vkCmdBeginDebugUtilsLabelEXT beginLabel;
-    static PFN_vkCmdEndDebugUtilsLabelEXT endLabel;
-    timestamp = dispatcher.vkCmdWriteTimestamp2;
-    barrier = dispatcher.vkCmdPipelineBarrier2;
-    beginLabel = dispatcher.vkCmdBeginDebugUtilsLabelEXT;
-    endLabel = dispatcher.vkCmdEndDebugUtilsLabelEXT;
-    static bool markersEnabled;
-    markersEnabled = GetParam();
-    if (markersEnabled) {
-        ASSERT_NE(beginLabel, nullptr);
-        ASSERT_NE(endLabel, nullptr);
+    if (GetParam()) {
+        ASSERT_NE(context.device().getDispatcher()->vkCmdBeginDebugUtilsLabelEXT, nullptr);
+        ASSERT_NE(context.device().getDispatcher()->vkCmdEndDebugUtilsLabelEXT, nullptr);
     }
-    static std::vector<std::pair<VkPipelineStageFlags2, uint32_t>> stamps;
-    // An empty name records an end label, making nesting and order observable.
-    static std::vector<std::string> labels;
-    static uint32_t vgfQueryEnd;
-    static bool inSegment;
-    inSegment = false;
-    const ScopeExit<void()> restore([&] {
-        dispatcher.vkCmdWriteTimestamp2 = timestamp;
-        dispatcher.vkCmdPipelineBarrier2 = barrier;
-        dispatcher.vkCmdBeginDebugUtilsLabelEXT = beginLabel;
-        dispatcher.vkCmdEndDebugUtilsLabelEXT = endLabel;
-    });
-    dispatcher.vkCmdWriteTimestamp2 =
-        +[](VkCommandBuffer command, VkPipelineStageFlags2 stage, VkQueryPool pool, uint32_t query) {
-            stamps.emplace_back(stage, query);
-            if (query >= 2 && query < vgfQueryEnd) {
-                if (markersEnabled) {
-                    EXPECT_FALSE(labels.empty());
-                    if (!labels.empty()) {
-                        EXPECT_EQ(labels.back(), "vgf/segment_" + std::to_string((query - 2) / 2));
-                    }
-                }
-                inSegment = query % 2 == 0;
-            }
-            timestamp(command, stage, pool, query);
-        };
-    dispatcher.vkCmdPipelineBarrier2 = +[](VkCommandBuffer command, const VkDependencyInfo *info) {
-        EXPECT_FALSE(inSegment) << "Synchronization must remain outside VGF segment query pairs";
-        barrier(command, info);
-    };
-    dispatcher.vkCmdBeginDebugUtilsLabelEXT = +[](VkCommandBuffer command, const VkDebugUtilsLabelEXT *label) {
-        labels.emplace_back(label->pLabelName);
-        if (beginLabel) {
-            beginLabel(command, label);
-        }
-    };
-    dispatcher.vkCmdEndDebugUtilsLabelEXT = +[](VkCommandBuffer command) {
-        labels.emplace_back();
-        if (endLabel) {
-            endLabel(command);
-        }
-    };
+    ProfilingRecorder recorder(context.device());
     const std::vector<std::vector<wl::ExecutableKind>> sequences{
         {wl::ExecutableKind::Compute},
         {wl::ExecutableKind::Graph},
@@ -337,7 +414,7 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
         TempFolder folder("vgf_profiling");
         const auto execution = prepareVgf(folder, kinds);
         std::vector<std::string> expectedLabels;
-        if (markersEnabled) {
+        if (GetParam()) {
             expectedLabels = {"dispatch (before)", "barriers (pipeline implicit)", "", ""};
             for (size_t i = 0; i < kinds.size(); ++i) {
                 expectedLabels.push_back("vgf/segment_" + std::to_string(i));
@@ -356,7 +433,7 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
             };
             registerStandalone("before");
             compute.registerVgfExecution(execution, "vgf", queries, true);
-            vgfQueryEnd = queries;
+            const auto vgfQueryEnd = queries;
             registerStandalone("after");
             ASSERT_EQ(queries, 2 * (kinds.size() + 2));
             if (enabled) {
@@ -375,9 +452,33 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
             ASSERT_EQ(memory.usages.size(), graph + 1);
             EXPECT_EQ(memory.usages.back().commandName, "after");
             for (int iteration = 0; iteration < 2; ++iteration) {
-                stamps.clear();
-                labels.clear();
                 compute.submitAndWaitOnFence();
+                std::vector<std::pair<VkPipelineStageFlags2, uint32_t>> stamps;
+                std::vector<std::string> labels;
+                bool inSegment = false;
+                for (const auto &call : recorder.takeCalls()) {
+                    switch (call.kind) {
+                    case ProfilingRecorder::Kind::Timestamp:
+                        stamps.emplace_back(call.stage, call.query);
+                        if (call.query >= 2 && call.query < vgfQueryEnd) {
+                            if (GetParam()) {
+                                ASSERT_FALSE(labels.empty());
+                                EXPECT_EQ(labels.back(), "vgf/segment_" + std::to_string((call.query - 2) / 2));
+                            }
+                            inSegment = call.query % 2 == 0;
+                        }
+                        break;
+                    case ProfilingRecorder::Kind::Barrier:
+                        EXPECT_FALSE(inSegment) << "Synchronization must remain outside VGF segment query pairs";
+                        break;
+                    case ProfilingRecorder::Kind::BeginLabel:
+                        labels.push_back(call.label);
+                        break;
+                    case ProfilingRecorder::Kind::EndLabel:
+                        labels.emplace_back();
+                        break;
+                    }
+                }
                 EXPECT_FALSE(inSegment);
                 EXPECT_EQ(labels, expectedLabels);
                 if (enabled) {
@@ -502,51 +603,11 @@ TEST_F(WorkloadDataGraph, DumpsVgfGraphExecutablesInCommandOrder) {
     const auto mixed = prepareVgf(folder, {wl::ExecutableKind::Compute, wl::ExecutableKind::Graph,
                                            wl::ExecutableKind::Compute, wl::ExecutableKind::Graph});
 
-    // Mock property bytes so routing checks do not depend on hardware diagnostics
-    // or nonzero graph-session RAM allocations (the emulator may allocate none).
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto &dispatcher = const_cast<vk::raii::detail::DeviceDispatcher &>(*context.device().getDispatcher());
-    const auto originalAvailable = dispatcher.vkGetDataGraphPipelineAvailablePropertiesARM;
-    const auto originalProperty = dispatcher.vkGetDataGraphPipelinePropertiesARM;
-    const ScopeExit<void()> restore([&] {
-        dispatcher.vkGetDataGraphPipelineAvailablePropertiesARM = originalAvailable;
-        dispatcher.vkGetDataGraphPipelinePropertiesARM = originalProperty;
-    });
-    static std::map<VkPipeline, std::string> payloads;
-    static std::string payload;
-    payloads.clear();
-    dispatcher.vkGetDataGraphPipelineAvailablePropertiesARM =
-        +[](VkDevice, const VkDataGraphPipelineInfoARM *info, uint32_t *count,
-            VkDataGraphPipelinePropertyARM *properties) {
-            if (!payload.empty()) {
-                payloads[info->dataGraphPipeline] = payload;
-            }
-            *count = 1;
-            if (properties) {
-                properties[0] = static_cast<VkDataGraphPipelinePropertyARM>(0x7ffffffe);
-            }
-            return VK_SUCCESS;
-        };
-    dispatcher.vkGetDataGraphPipelinePropertiesARM =
-        +[](VkDevice, const VkDataGraphPipelineInfoARM *info, uint32_t count,
-            VkDataGraphPipelinePropertyQueryResultARM *properties) {
-            const auto &value = payloads.at(info->dataGraphPipeline);
-            for (uint32_t i = 0; i < count; ++i) {
-                if (properties[i].pData) {
-                    std::memcpy(properties[i].pData, value.data(), value.size());
-                }
-                properties[i].isText = VK_TRUE;
-                properties[i].dataSize = value.size();
-            }
-            return VK_SUCCESS;
-        };
-    payload = "standalone";
-    standalone->session().dataGraphPipelineProperties(0);
-    payload = "first graph";
-    mixed->session().dataGraphPipelineProperties(1);
-    payload = "second graph";
-    mixed->session().dataGraphPipelineProperties(3);
-    payload.clear();
+    // Supply property data independently of driver diagnostics.
+    GraphPropertiesMock properties(context.device());
+    properties.capture(standalone->session(), 0, "standalone");
+    properties.capture(mixed->session(), 1, "first graph");
+    properties.capture(mixed->session(), 3, "second graph");
     Compute compute(context);
     compute.registerWorkloadExecution(standalone, "before", {"DataGraphDispatch", "before"}, true);
     uint32_t queries = 0;
