@@ -40,6 +40,7 @@
 
 ### Bug Fixes
 
+- Set the optical flow hint grid size only when a motion-vector hint is supplied.
 - Report the group ID, resource names and conflicting tilings when runtime alias
   tiling validation fails during setup.
 - Track explicit image layout transitions for optimal aliases so automatic
