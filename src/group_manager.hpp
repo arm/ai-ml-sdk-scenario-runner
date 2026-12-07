@@ -25,6 +25,9 @@ class GroupManager {
     /// Add resource to group
     void addResourceToGroup(MemoryGroupId group, MemoryResourceId resource);
 
+    /// Join resources and their existing groups before finalization.
+    void mergeResourceGroups(const std::vector<MemoryResourceId> &resources);
+
     /// Complete group registration and create the shared memory managers.
     void finalize();
 

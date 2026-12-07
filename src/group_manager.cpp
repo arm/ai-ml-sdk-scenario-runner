@@ -53,6 +53,32 @@ void GroupManager::addResourceToGroup(MemoryGroupId group, MemoryResourceId reso
     groupIt->second.push_back(resource);
 }
 
+void GroupManager::mergeResourceGroups(const std::vector<MemoryResourceId> &resources) {
+    if (_finalized) {
+        throw std::runtime_error("Cannot merge memory groups after finalization");
+    }
+    if (resources.empty()) {
+        return;
+    }
+
+    auto group = getGroupForResource(resources.front());
+    if (!group) {
+        group = createMemoryGroup();
+    }
+    for (const auto resource : resources) {
+        const auto previous = getGroupForResource(resource);
+        if (!previous) {
+            addResourceToGroup(*group, resource);
+        } else if (*previous != *group) {
+            for (const auto member : _groupResources.at(*previous)) {
+                _resourceToGroup.at(member) = *group;
+                _groupResources.at(*group).push_back(member);
+            }
+            _groupResources.erase(*previous);
+        }
+    }
+}
+
 void GroupManager::finalize() {
     if (_finalized) {
         throw std::runtime_error("Memory groups are already finalized");

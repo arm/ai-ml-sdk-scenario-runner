@@ -78,3 +78,34 @@ TEST(GroupManager, FinalizationPreventsFurtherRegistration) {
     ASSERT_THROW(gm.addResourceToGroup(group, BufferId{1}), std::runtime_error);
     ASSERT_THROW(gm.finalize(), std::runtime_error);
 }
+
+TEST(GroupManager, MergesExistingGroupsTransitivelyBeforeFinalization) {
+    GroupManager groups;
+    const BufferId first{0};
+    const BufferId second{1};
+    const BufferId third{2};
+    const BufferId fourth{3};
+    const BufferId fifth{4};
+    const auto a = groups.createMemoryGroup();
+    const auto b = groups.createMemoryGroup();
+    groups.addResourceToGroup(a, first);
+    groups.addResourceToGroup(a, second);
+    groups.addResourceToGroup(b, third);
+    groups.addResourceToGroup(b, fourth);
+    groups.mergeResourceGroups({second, third});
+    for (const auto resource : {first, second, third, fourth}) {
+        EXPECT_EQ(groups.getGroupForResource(resource), a);
+        EXPECT_EQ(groups.getAliasCount(resource), 4u);
+    }
+    groups.mergeResourceGroups({fifth, fourth, first});
+    EXPECT_EQ(groups.getGroups().size(), 1u);
+    for (const auto resource : {first, second, third, fourth, fifth}) {
+        EXPECT_EQ(groups.getGroupForResource(resource), groups.getGroupForResource(fifth));
+        EXPECT_EQ(groups.getAliasCount(resource), 5u);
+    }
+    groups.finalize();
+    for (const auto resource : {first, second, third, fourth, fifth}) {
+        EXPECT_EQ(groups.getMemoryManager(resource), groups.getMemoryManager(first));
+    }
+    EXPECT_THROW(groups.mergeResourceGroups({first, second}), std::runtime_error);
+}

@@ -192,6 +192,44 @@ vk::BlockScaledTensorDescriptionARM BlockScaledTensorDescription::description() 
 }
 #endif
 
+std::vector<int64_t> tensorStridesForImage(const std::vector<int64_t> &shape, const vk::Format format,
+                                           const ResourceMemoryManager &memoryManager) {
+    std::vector<int64_t> strides;
+    const auto rank = shape.size();
+    auto pushStride = [&](uint64_t stride) {
+        if (stride > static_cast<uint64_t>(INT64_MAX)) {
+            throw std::runtime_error("Value out of range for stride: " + std::to_string(stride));
+        }
+        strides.push_back(static_cast<int64_t>(stride));
+    };
+
+    // setting pStrides[dimensionCount-4]
+    if (rank > 3 && memoryManager.getImageType() == vk::ImageType::e3D) {
+        pushStride(memoryManager.getSubResourceDepthPitch());
+    } else if (rank > 3 && memoryManager.getImageType() == vk::ImageType::e2D) {
+        // A rank-four view of a 2D image has no depth pitch.
+        // Use the full allocation size for the outer stride, including row padding.
+        pushStride(memoryManager.getMemSize());
+    }
+    // setting pStrides[dimensionCount-3]
+    if (rank > 2) {
+        pushStride(memoryManager.getSubResourceRowPitch());
+    }
+    // setting pStrides[dimensionCount-2] and pStrides[dimensionCount-1]
+    if (rank > 1) {
+        const auto numComponents = numComponentsFromVkFormat(memoryManager.getFormat());
+        if (numComponents != shape.back()) {
+            throw std::runtime_error("Aliased tensor innermost dimension: " + std::to_string(shape.back()) +
+                                     ", must match number of components of image: " + std::to_string(numComponents));
+        }
+
+        const uint64_t elementSize{elementSizeFromVkFormat(format)};
+        pushStride(elementSize * numComponents);
+        pushStride(elementSize);
+    }
+    return strides;
+}
+
 Tensor::Tensor(TensorInfo tensorInfo)
     : _debugName(std::move(tensorInfo.debugName)), _shape(std::move(tensorInfo.shape)), _dataType(tensorInfo.format),
       _tiling(resolveTiling(tensorInfo.tiling)), _memoryOffset(tensorInfo.memoryOffset),
@@ -243,48 +281,8 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
         _usageFlags |= vk::TensorUsageFlagBitsARM::eImageAliasing;
     }
 
-    auto rank = static_cast<uint32_t>(_shape.size());
-
     if (_memoryManager->hasImageMetadata() && _tiling != vk::TensorTilingARM::eOptimal) {
-        /*
-          The extension to the spec does not support rank 4 tensors aliasing 2D images. Rank 4 tensor is associated with
-          a 3D image. The image type check was added to avoid faults for 2D images due to this spec requirement:
-              VkTensorDescriptionARM::pStrides[dimensionCount-4] must be equal to VkSubresourceLayout::depthPitch
-              if VkTensorDescriptionARM::dimensionCount is greater than 3.
-
-          For the 2D image dim0 stride is set as an image allocated memory size. Specifically not as a data size as
-          it needs to account for a row pitch.
-        */
-        auto pushStride = [&](uint64_t stride) {
-            if (stride > static_cast<uint64_t>(INT64_MAX)) {
-                throw std::runtime_error("Value out of range for stride: " + std::to_string(stride));
-            }
-            _strides.push_back(static_cast<int64_t>(stride));
-        };
-
-        // setting pStrides[dimensionCount-4]
-        if (rank > 3 && _memoryManager->getImageType() == vk::ImageType::e3D) {
-            pushStride(_memoryManager->getSubResourceDepthPitch());
-        } else if (rank > 3 && _memoryManager->getImageType() == vk::ImageType::e2D) {
-            pushStride(_memoryManager->getMemSize());
-        }
-        // setting pStrides[dimensionCount-3]
-        if (rank > 2) {
-            pushStride(_memoryManager->getSubResourceRowPitch());
-        }
-        // setting pStrides[dimensionCount-2] and pStrides[dimensionCount-1]
-        if (rank > 1) {
-            const auto numComponents = numComponentsFromVkFormat(_memoryManager->getFormat());
-            if (numComponents != _shape.back()) {
-                throw std::runtime_error(
-                    "Aliased tensor innermost dimension: " + std::to_string(_shape.back()) +
-                    ", must match number of components of image: " + std::to_string(numComponents));
-            }
-
-            const uint64_t elementSize{elementSizeFromVkFormat(_dataType)};
-            pushStride(elementSize * numComponents);
-            pushStride(elementSize);
-        }
+        _strides = tensorStridesForImage(_shape, _dataType, *_memoryManager);
     }
 
     int64_t *stridesPtr = _strides.data();
@@ -292,6 +290,7 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
         stridesPtr = nullptr;
     }
 
+    auto rank = static_cast<uint32_t>(_shape.size());
     vk::TensorDescriptionARM description(_tiling, _dataType, rank, _shape.data(), stridesPtr, _usageFlags);
 
     vk::TensorCreateFlagsARM flags{};

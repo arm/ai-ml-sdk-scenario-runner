@@ -18,6 +18,10 @@ namespace mlsdk::scenariorunner {
 
 struct TensorDesc;
 
+/// Byte strides for a linear tensor view of an existing image's physical layout.
+std::vector<int64_t> tensorStridesForImage(const std::vector<int64_t> &shape, vk::Format format,
+                                           const ResourceMemoryManager &memoryManager);
+
 /// @brief Read tensor NumPy files using the source paths and metadata from TensorDesc.
 TensorData loadTensorData(const TensorDesc &desc);
 
