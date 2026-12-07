@@ -249,6 +249,9 @@ void bindResourceInfo(py::module_ &m) {
                 return info.tiling == Tiling::Unknown ? std::nullopt : std::optional<Tiling>{info.tiling};
             },
             [](TensorInfo &info, std::optional<Tiling> tiling) { info.tiling = tiling.value_or(Tiling::Unknown); })
+#ifdef VK_ARM_tensors2
+        .def_readwrite("block_scaling", &TensorInfo::blockScaling)
+#endif
         .def_readwrite("memory_offset", &TensorInfo::memoryOffset);
 
     py::class_<SamplerSettings>(m, "SamplerSettings")
@@ -353,6 +356,9 @@ void bindResourceInfo(py::module_ &m) {
     setAttributeAnnotations(m.attr("BlockScalingInfo"), {{"block_shape", "list[int]"}, {"format", "Format"}});
 #endif
     setAttributeAnnotations(m.attr("TensorInfo"), {{"debug_name", "str"},
+#ifdef VK_ARM_tensors2
+                                                   {"block_scaling", "BlockScalingInfo | None"},
+#endif
                                                    {"shape", "list[int]"},
                                                    {"format", "Format"},
                                                    {"sparsity_dimension", "int"},
@@ -793,13 +799,14 @@ void bindBuilder(py::module_ &m) {
 } // namespace
 } // namespace mlsdk::scenariorunner
 
+void pyInitTensorData(py::module_ &m) { mlsdk::scenariorunner::bindTensorData(m); }
+
 void pyInitScenarioBuilder(py::module_ &m) {
     using namespace mlsdk::scenariorunner;
 
     bindResourceIds(m);
     bindEnums(m);
     bindResourceInfo(m);
-    bindTensorData(m);
     bindBarriers(m);
     bindCommands(m);
     bindBuilder(m);

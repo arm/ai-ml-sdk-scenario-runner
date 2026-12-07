@@ -242,6 +242,8 @@ types defined in the VkFormat enum. Currently supported formats are:
    the tensor payload bytes when reading and writing NumPy files instead of
    converting them to native NumPy floating-point scalar types.
 
+.. _block-scaled-tensors:
+
 Experimental block-scaled tensor schema
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -293,8 +295,7 @@ FP8, FP6, FP4, or MXINT8 values with E8M0 scales, concrete positive shapes,
 and ``[32]`` blocks.
 Scaled tensors default to ``"tiling": "LINEAR"``. Explicit optimal tiling,
 scaled alias groups and standalone Workload Library graph dispatch are unsupported.
-C++ transfers and paired JSON input/output are supported. Python transfers
-remain unsupported.
+C++ and Python transfers and paired JSON input/output are supported.
 
 To allow for memory aliasing, the following object is needed in each resource:
 .. code-block::

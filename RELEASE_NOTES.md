@@ -17,8 +17,8 @@
 - Support optimal tiling for image and tensor resources. Tiling is optimal by
   default unless a buffer alias is present or the tensor is block-scaled.
 - Added experimental block-scaled tensor creation and paired transfers for FP8,
-  FP6, FP4, and MXINT8 values with E8M0 scales through C++ and scenario JSON,
-  including unaliased VGF intermediates.
+  FP6, FP4, and MXINT8 values with E8M0 scales through C++, Python, and
+  scenario JSON, including unaliased VGF intermediates.
   Requires Vulkan® tensors2 and `[32]` blocks.
 - Adapted file loading to the checked VGF `MemoryMap` API, preserving existing
   scenario errors, pipeline-cache policy, and borrowed-data lifetimes.

@@ -42,6 +42,12 @@
       Return image contents as a NumPy array derived from its format. Multi-component images use a packed dtype.
 
 
+   .. py:method:: Scenario.download_tensor_data(self: scenario_runner_py.Scenario, id: scenario_runner_py.TensorId) -> scenario_runner_py.TensorData
+      :module: scenario_runner_py
+
+      Return TensorData with values, scales, and logical metadata.
+
+
    .. py:method:: Scenario.get_buffer_id(self: scenario_runner_py.Scenario, uid: str) -> scenario_runner_py.BufferId
       :module: scenario_runner_py
 
@@ -79,7 +85,11 @@
 
       Copy a C-contiguous NumPy array into the tensor selected by ``id``.
 
-      ``3. upload(self: scenario_runner_py.Scenario, id: scenario_runner_py.ImageId, data: numpy.ndarray) -> None``
+      ``3. upload(self: scenario_runner_py.Scenario, id: scenario_runner_py.TensorId, data: scenario_runner_py.TensorData) -> None``
+
+      Copy tensor values and scales with their logical metadata.
+
+      ``4. upload(self: scenario_runner_py.Scenario, id: scenario_runner_py.ImageId, data: numpy.ndarray) -> None``
 
       Copy one mip level from a C-contiguous NumPy array into the image selected by ``id``.
 
@@ -386,6 +396,15 @@
 
 .. py:class:: TensorInfo()
    :module: scenario_runner_py
+
+
+   .. py:property:: TensorInfo.block_scaling
+      :module: scenario_runner_py
+
+      :type: BlockScalingInfo | None
+
+
+      Writable.
 
 
    .. py:property:: TensorInfo.debug_name
