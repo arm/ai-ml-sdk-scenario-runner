@@ -8,6 +8,7 @@
 #include "scenario_build_data.hpp"
 #include "scenario_runner/scenario.hpp"
 #include "scenario_runner/scenario_builder.hpp"
+#include "scoped_dispatcher_hook.hpp"
 #include "tensor.hpp"
 #include "vgf-utils/temp_folder.hpp"
 #include "vgf/encoder.hpp"
@@ -18,8 +19,11 @@
 #include <spirv-tools/libspirv.hpp>
 
 #include <fstream>
+#include <optional>
 #include <set>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
 #ifdef VK_ARM_tensors2
 namespace {
@@ -62,6 +66,122 @@ template <typename Action> void expectError(Action action, std::string_view expe
         EXPECT_NE(std::string_view(error.what()).find(expectedError), std::string_view::npos) << error.what();
     }
 }
+
+class TensorPlaneRecorder {
+  public:
+    explicit TensorPlaneRecorder(const vk::raii::Device &device)
+        : query_(device, &vk::raii::detail::DeviceDispatcher::vkGetTensorMemoryRequirementsARM, queryMemory),
+          bind_(device, &vk::raii::detail::DeviceDispatcher::vkBindTensorMemoryARM, bindMemory) {
+        if (active_) {
+            throw std::logic_error("A recorder of this kind is already active on this thread");
+        }
+        active_ = this;
+    }
+
+    ~TensorPlaneRecorder() { active_ = nullptr; }
+
+    TensorPlaneRecorder(const TensorPlaneRecorder &) = delete;
+    TensorPlaneRecorder &operator=(const TensorPlaneRecorder &) = delete;
+    TensorPlaneRecorder(TensorPlaneRecorder &&) = delete;
+    TensorPlaneRecorder &operator=(TensorPlaneRecorder &&) = delete;
+
+    struct Call {
+        VkTensorARM tensor;
+        std::optional<VkStructureType> type;
+        uint32_t plane = 0;
+    };
+    std::vector<Call> queried;
+    std::vector<Call> bound;
+
+  private:
+    static Call capturePlane(VkTensorARM tensor, const void *next) {
+        const auto *plane = static_cast<const VkTensorPlaneInfoARM *>(next);
+        return {tensor, plane ? std::make_optional(plane->sType) : std::nullopt, plane ? plane->planeIndex : 0};
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL queryMemory(VkDevice device, const VkTensorMemoryRequirementsInfoARM *info,
+                                                  VkMemoryRequirements2 *requirements) {
+        auto &self = *active_;
+        self.queried.push_back(capturePlane(info->tensor, info->pNext));
+        self.query_.original()(device, info, requirements);
+    }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL bindMemory(VkDevice device, uint32_t count,
+                                                     const VkBindTensorMemoryInfoARM *infos) {
+        auto &self = *active_;
+        for (uint32_t i = 0; i < count; ++i) {
+            self.bound.push_back(capturePlane(infos[i].tensor, infos[i].pNext));
+        }
+        return self.bind_.original()(device, count, infos);
+    }
+
+    inline static thread_local TensorPlaneRecorder *active_ = nullptr;
+    test::ScopedDispatcherHook<PFN_vkGetTensorMemoryRequirementsARM> query_;
+    test::ScopedDispatcherHook<PFN_vkBindTensorMemoryARM> bind_;
+};
+
+class ScaledPipelineRecorder {
+  public:
+    explicit ScaledPipelineRecorder(const vk::raii::Device &device)
+        : create_(device, &vk::raii::detail::DeviceDispatcher::vkCreateDataGraphPipelinesARM, createPipeline) {
+        if (active_) {
+            throw std::logic_error("A recorder of this kind is already active on this thread");
+        }
+        active_ = this;
+    }
+
+    ~ScaledPipelineRecorder() { active_ = nullptr; }
+
+    ScaledPipelineRecorder(const ScaledPipelineRecorder &) = delete;
+    ScaledPipelineRecorder &operator=(const ScaledPipelineRecorder &) = delete;
+    ScaledPipelineRecorder(ScaledPipelineRecorder &&) = delete;
+    ScaledPipelineRecorder &operator=(ScaledPipelineRecorder &&) = delete;
+
+    struct Plane {
+        VkTensorPlaneARM plane;
+        std::vector<int64_t> shape;
+        VkFormat format;
+    };
+
+    struct Resource {
+        uint32_t binding;
+        std::optional<VkStructureType> type;
+        std::vector<Plane> planes;
+    };
+    std::vector<std::vector<Resource>> calls;
+
+  private:
+    static VKAPI_ATTR VkResult VKAPI_CALL createPipeline(VkDevice device, VkDeferredOperationKHR operation,
+                                                         VkPipelineCache cache, uint32_t count,
+                                                         const VkDataGraphPipelineCreateInfoARM *infos,
+                                                         const VkAllocationCallbacks *callbacks,
+                                                         VkPipeline *pipelines) {
+        auto &self = *active_;
+        for (uint32_t pipeline = 0; pipeline < count; ++pipeline) {
+            auto &resources = self.calls.emplace_back();
+            for (uint32_t i = 0; i < infos[pipeline].resourceInfoCount; ++i) {
+                const auto &resource = infos[pipeline].pResourceInfos[i];
+                const auto *scaled = static_cast<const VkBlockScaledTensorDescriptionARM *>(resource.pNext);
+                auto &record = resources.emplace_back(Resource{resource.binding, std::nullopt, {}});
+                if (!scaled) {
+                    continue;
+                }
+                record.type = scaled->sType;
+                for (uint32_t plane = 0; plane < scaled->planeCount; ++plane) {
+                    const auto &description = scaled->pPlaneDescriptions[plane];
+                    record.planes.push_back(
+                        {scaled->pPlaneTypes[plane],
+                         {description.pDimensions, description.pDimensions + description.dimensionCount},
+                         description.format});
+                }
+            }
+        }
+        return self.create_.original()(device, operation, cache, count, infos, callbacks, pipelines);
+    }
+
+    inline static thread_local ScaledPipelineRecorder *active_ = nullptr;
+    test::ScopedDispatcherHook<PFN_vkCreateDataGraphPipelinesARM> create_;
+};
 
 TEST(ScaledTensor, PublicCppRoundTripRetainsBothPlanes) {
     auto builder = createScenarioBuilder();
@@ -136,45 +256,21 @@ TEST(ScaledTensor, DeviceTransfersPreserveShapeAndScaleBytes) {
 
 TEST(ScaledTensor, QueriesAndBindsBothPlanesOfOneTensor) {
     Context context{ScenarioOptions{}, scaledRequirements()};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto &dispatcher = const_cast<vk::raii::detail::DeviceDispatcher &>(*context.device().getDispatcher());
-    static PFN_vkGetTensorMemoryRequirementsARM query;
-    static PFN_vkBindTensorMemoryARM bind;
-    static std::set<std::pair<VkTensorARM, uint32_t>> queried;
-    static std::set<std::pair<VkTensorARM, uint32_t>> bound;
-    query = dispatcher.vkGetTensorMemoryRequirementsARM;
-    bind = dispatcher.vkBindTensorMemoryARM;
-    queried.clear();
-    bound.clear();
-    // cppcheck-suppress redundantAssignment
-    dispatcher.vkGetTensorMemoryRequirementsARM =
-        +[](VkDevice device, const VkTensorMemoryRequirementsInfoARM *info, VkMemoryRequirements2 *requirements) {
-            const auto *plane = static_cast<const VkTensorPlaneInfoARM *>(info->pNext);
-            EXPECT_NE(plane, nullptr);
-            if (plane) {
-                EXPECT_EQ(plane->sType, VK_STRUCTURE_TYPE_TENSOR_PLANE_INFO_ARM);
-                queried.emplace(info->tensor, plane->planeIndex);
-            }
-            query(device, info, requirements);
-        };
-    dispatcher.vkBindTensorMemoryARM = +[](VkDevice device, uint32_t count, const VkBindTensorMemoryInfoARM *infos) {
-        for (uint32_t i = 0; i < count; ++i) {
-            const auto *plane = static_cast<const VkTensorPlaneInfoARM *>(infos[i].pNext);
-            EXPECT_NE(plane, nullptr);
-            if (plane) {
-                EXPECT_EQ(plane->sType, VK_STRUCTURE_TYPE_TENSOR_PLANE_INFO_ARM);
-                bound.emplace(infos[i].tensor, plane->planeIndex);
-            }
-        }
-        return bind(device, count, infos);
-    };
+    TensorPlaneRecorder recorder(context.device());
     Tensor tensor(scaledInfo());
     tensor.setup(context);
     tensor.allocateMemory(context);
     VkTensorARM handle{tensor.tensor()};
     const std::set<std::pair<VkTensorARM, uint32_t>> expected{{handle, 0}, {handle, 1}};
-    EXPECT_EQ(queried, expected);
-    EXPECT_EQ(bound, expected);
+    for (const auto *calls : {&recorder.queried, &recorder.bound}) {
+        std::set<std::pair<VkTensorARM, uint32_t>> actual;
+        for (const auto &call : *calls) {
+            ASSERT_TRUE(call.type);
+            EXPECT_EQ(*call.type, VK_STRUCTURE_TYPE_TENSOR_PLANE_INFO_ARM);
+            actual.emplace(call.tensor, call.plane);
+        }
+        EXPECT_EQ(actual, expected);
+    }
 }
 
 TEST(ScaledTensor, InvalidTensorSetupIsRejected) {
@@ -376,41 +472,23 @@ TEST(ScaledTensor, VgfPipelineDescribesBothPlanesWithOneBindingPerTensor) {
     const std::vector<TypedBinding> bindings{{0, 3, input, {}, vk::DescriptorType::eTensorARM},
                                              {0, 7, intermediate, {}, vk::DescriptorType::eTensorARM}};
 
-    // Inspect graph resource descriptions through the existing Pipeline constructor.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-    auto &dispatcher = const_cast<vk::raii::detail::DeviceDispatcher &>(*context.device().getDispatcher());
-    static PFN_vkCreateDataGraphPipelinesARM create;
-    create = dispatcher.vkCreateDataGraphPipelinesARM;
-    static bool called;
-    called = false;
-    // cppcheck-suppress redundantAssignment
-    dispatcher.vkCreateDataGraphPipelinesARM =
-        +[](VkDevice device, VkDeferredOperationKHR operation, VkPipelineCache cache, uint32_t count,
-            const VkDataGraphPipelineCreateInfoARM *infos, const VkAllocationCallbacks *callbacks,
-            VkPipeline *pipelines) {
-            called = true;
-            EXPECT_EQ(count, 1u);
-            EXPECT_EQ(infos[0].resourceInfoCount, 2u);
-            for (uint32_t i = 0; i < infos[0].resourceInfoCount; ++i) {
-                const auto &resource = infos[0].pResourceInfos[i];
-                EXPECT_EQ(resource.binding, i == 0 ? 3u : 7u);
-                const auto *scaled = static_cast<const VkBlockScaledTensorDescriptionARM *>(resource.pNext);
-                if (!scaled) {
-                    ADD_FAILURE() << "Missing block-scaled graph resource description";
-                    return VK_ERROR_UNKNOWN;
-                }
-                EXPECT_EQ(scaled->sType, VK_STRUCTURE_TYPE_BLOCK_SCALED_TENSOR_DESCRIPTION_ARM);
-                EXPECT_EQ(scaled->planeCount, 2u);
-                EXPECT_EQ(scaled->pPlaneTypes[0], VK_TENSOR_PLANE_VALUES_ARM);
-                EXPECT_EQ(scaled->pPlaneTypes[1], VK_TENSOR_PLANE_SCALES_ARM);
-                EXPECT_EQ(scaled->pPlaneDescriptions[0].pDimensions[0], 64);
-                EXPECT_EQ(scaled->pPlaneDescriptions[1].pDimensions[0], 2);
-                EXPECT_EQ(scaled->pPlaneDescriptions[1].format, VK_FORMAT_R8_UFLOAT_FPENCODING_FLOAT8UNSIGNEDE8M0_ARM);
-            }
-            return create(device, operation, cache, count, infos, callbacks, pipelines);
-        };
+    ScaledPipelineRecorder recorder(context.device());
     const Pipeline pipeline{{context, "scaled_metadata", bindings, {}}, 0, view, dataManager, false, {}};
-    EXPECT_TRUE(called);
+    ASSERT_EQ(recorder.calls.size(), 1u);
+    const auto &recordedResources = recorder.calls.front();
+    ASSERT_EQ(recordedResources.size(), 2u);
+    for (size_t i = 0; i < recordedResources.size(); ++i) {
+        const auto &resource = recordedResources[i];
+        EXPECT_EQ(resource.binding, i == 0 ? 3u : 7u);
+        ASSERT_TRUE(resource.type);
+        EXPECT_EQ(*resource.type, VK_STRUCTURE_TYPE_BLOCK_SCALED_TENSOR_DESCRIPTION_ARM);
+        ASSERT_EQ(resource.planes.size(), 2u);
+        EXPECT_EQ(resource.planes[0].plane, VK_TENSOR_PLANE_VALUES_ARM);
+        EXPECT_EQ(resource.planes[0].shape, (std::vector<int64_t>{64}));
+        EXPECT_EQ(resource.planes[1].plane, VK_TENSOR_PLANE_SCALES_ARM);
+        EXPECT_EQ(resource.planes[1].shape, (std::vector<int64_t>{2}));
+        EXPECT_EQ(resource.planes[1].format, VK_FORMAT_R8_UFLOAT_FPENCODING_FLOAT8UNSIGNEDE8M0_ARM);
+    }
 }
 
 TEST(ScaledTensor, VgfRejectsAliasesAndUnsupportedBlocks) {
