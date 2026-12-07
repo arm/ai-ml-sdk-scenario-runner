@@ -155,6 +155,40 @@ def test_optical_flow_search_image_lod_invalid(sdk_tools, numpy_helper):
 @pytest.mark.skipif(
     sys.platform == "darwin", reason="Optical flow is not supported on Darwin"
 )
+@pytest.mark.parametrize(
+    ("uid", "change", "problem"),
+    [
+        pytest.param(
+            "input_search",
+            {"dims": [1, 64, 64, 2]},
+            "no supported tiling",
+            id="non_2d_extent",
+        ),
+    ],
+)
+def test_optical_flow_rejects_incompatible_image(
+    sdk_tools, resources_helper, uid, change, problem
+):
+    path = resources_helper.prepare_scenario("test_optical_flow/optical_flow_png.json")
+    scenario = json.loads(path.read_text(encoding="utf-8"))
+    for resource in scenario["resources"]:
+        image = resource["image"]
+        image.pop("src", None)  # Dry-run setup only needs the image descriptors.
+        if image["uid"] == uid:
+            image.update(change)
+    path.write_text(json.dumps(scenario), encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        sdk_tools.scenario_runner.run("--scenario", path, "--dry-run")
+    assert uid in error.value.stderr
+    assert (
+        problem in error.value.stderr.lower()
+        or "No supported tiling" in error.value.stderr
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="Optical flow is not supported on Darwin"
+)
 def test_optical_flow_search_image_lod_valid(sdk_tools, resources_helper, numpy_helper):
     width, height = 128, 128
     out_w, out_h = 16, 16

@@ -2,39 +2,24 @@
  * SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
  * SPDX-License-Identifier: Apache-2.0
  */
-#include "utils.hpp"
-
 #include "workload_bindings.hpp"
 
 #include <stdexcept>
 #include <variant>
 
 namespace mlsdk::scenariorunner {
-namespace {
-
-vk::ImageSubresourceRange imageSubresourceRange(const Image &image, const TypedBinding &binding) {
-    if (binding.lod && *binding.lod >= image.getInfo().mips) {
-        throw std::runtime_error("Workload image binding mip level is out of range");
-    }
-    return {getImageAspectMaskForVkFormat(image.dataType()), binding.lod.value_or(0),
-            binding.lod ? 1u : image.getInfo().mips, 0, 1};
-}
-
-} // namespace
 
 workloadlib::ResourceRequirements imageRequirements(const Image &image, const TypedBinding &binding,
                                                     vk::ImageLayout layout, vk::ImageUsageFlags usage) {
-    const auto &shape = image.shape();
     workloadlib::ResourceRequirements requirements;
     requirements.kind = workloadlib::ResourceKind::Image;
     requirements.descriptorType = binding.vkDescriptorType;
     requirements.format = image.dataType();
     requirements.image.usage = usage;
-    requirements.image.extent = vk::Extent3D(static_cast<uint32_t>(shape.at(1)), static_cast<uint32_t>(shape.at(2)),
-                                             static_cast<uint32_t>(shape.at(3)));
+    requirements.image.extent = image.mipExtent(0);
     requirements.image.imageType = vk::ImageType::e2D;
     requirements.image.requiredLayout = layout;
-    requirements.image.range = imageSubresourceRange(image, binding);
+    requirements.image.range = image.viewRange(binding.lod);
     return requirements;
 }
 
@@ -52,24 +37,28 @@ void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::Reso
         bindings.bindTensor(resource, {_resources.getTensor(std::get<TensorId>(binding.resource)).tensor(), memory});
         return;
     case vk::DescriptorType::eStorageImage:
-    case vk::DescriptorType::eCombinedImageSampler: {
-        const auto &image = _resources.getImage(std::get<ImageId>(binding.resource));
-        workloadlib::ImageBindingInfo info;
-        info.image = image.image();
-        info.memory = memory;
-        info.imageView = binding.lod ? image.imageView(*binding.lod) : image.imageView();
-        if (resource.requirements().asImage().requiresSamplerBinding()) {
-            info.sampler = image.sampler();
-        }
-        info.subresourceRange = imageSubresourceRange(image, binding);
-        // An omitted layout retains the standalone adapter's caller-managed contract.
-        info.layout = imageEntryLayout;
-        bindings.bindImage(resource, info);
+    case vk::DescriptorType::eCombinedImageSampler:
+        bindImage(bindings, resource, _resources.getImage(std::get<ImageId>(binding.resource)), binding.lod, memory,
+                  imageEntryLayout);
         return;
-    }
     default:
         throw std::runtime_error("Unsupported scenario workload descriptor type");
     }
+}
+
+void WorkloadBindings::bindImage(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource,
+                                 const Image &image, std::optional<uint32_t> lod, workloadlib::BoundMemoryInfo memory,
+                                 std::optional<vk::ImageLayout> imageEntryLayout) {
+    workloadlib::ImageBindingInfo info;
+    info.image = image.image();
+    info.memory = memory;
+    info.layout = imageEntryLayout;
+    info.subresourceRange = image.viewRange(lod);
+    info.imageView = image.imageView(lod);
+    if (resource.requirements().asImage().requiresSamplerBinding()) {
+        info.sampler = image.sampler();
+    }
+    bindings.bindImage(resource, info);
 }
 
 } // namespace mlsdk::scenariorunner

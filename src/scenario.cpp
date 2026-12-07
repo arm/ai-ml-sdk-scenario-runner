@@ -873,33 +873,17 @@ void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFr
     std::optional<vk::Extent2D> targetExtent = dispatchFragment.renderExtent;
     for (const auto &attachmentSpec : dispatchFragment.colorAttachments) {
         const auto &colorImage = _dataManager.getImage(attachmentSpec.resource);
-        const auto &imageInfo = colorImage.getInfo();
-        const auto &shape = colorImage.shape();
-        if (shape.size() < 3) {
-            throw std::runtime_error("Color attachment image does not have enough dimensions for rendering");
-        }
-        auto attachmentWidth = static_cast<uint32_t>(shape[1]);
-        auto attachmentHeight = static_cast<uint32_t>(shape[2]);
-        if (attachmentSpec.lod.has_value()) {
-            const uint32_t lod = attachmentSpec.lod.value();
-            if (lod >= imageInfo.mips) {
-                throw std::runtime_error("Color attachment mip level exceeds available mips");
-            }
-            const uint32_t divisor = 1u << lod;
-            attachmentWidth = std::max(1u, attachmentWidth / divisor);
-            attachmentHeight = std::max(1u, attachmentHeight / divisor);
-        }
-        const vk::Extent2D extent(attachmentWidth, attachmentHeight);
+        const auto mipExtent = colorImage.mipExtent(attachmentSpec.lod.value_or(0));
+        const vk::Extent2D extent(mipExtent.width, mipExtent.height);
         if (!targetExtent.has_value()) {
             targetExtent = extent;
         } else if (targetExtent.value() != extent) {
             throw std::runtime_error("All color attachments must share the same extent");
         }
 
-        colorAttachmentFormats.push_back(imageInfo.targetFormat);
+        colorAttachmentFormats.push_back(colorImage.getInfo().targetFormat);
         GraphicsDispatchAttachment attachment{};
-        attachment.view =
-            attachmentSpec.lod.has_value() ? colorImage.imageView(attachmentSpec.lod.value()) : colorImage.imageView();
+        attachment.view = colorImage.imageView(attachmentSpec.lod);
         registerAliasedImageLayoutTransition(attachmentSpec.resource);
         attachment.image = colorImage.image();
         attachment.layout = vk::ImageLayout::eGeneral;

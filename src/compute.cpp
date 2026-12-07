@@ -247,15 +247,8 @@ void Compute::_updateDescriptorSets(const vk::DescriptorSet &descSet, const Type
                                             {}, {}, {}, &info);
         _ctx.device().updateDescriptorSets(vk::ArrayProxy<vk::WriteDescriptorSet>(dwrite), {});
     } else if (resourceViewer.hasImage()) {
-        vk::ImageView imageView;
         const Image &image = resourceViewer.getImage();
-
-        if (binding.lod.has_value()) {
-            imageView = image.imageView(binding.lod.value());
-        } else {
-            imageView = image.imageView();
-        }
-        const vk::DescriptorImageInfo info(image.sampler(), imageView, descriptorImageLayout(image));
+        const vk::DescriptorImageInfo info(image.sampler(), image.imageView(binding.lod), descriptorImageLayout(image));
         const vk::WriteDescriptorSet dwrite(descSet, static_cast<uint32_t>(binding.id), 0, 1, binding.vkDescriptorType,
                                             &info);
         _ctx.device().updateDescriptorSets(vk::ArrayProxy<vk::WriteDescriptorSet>(dwrite), {});

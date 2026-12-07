@@ -69,15 +69,6 @@ uint32_t elementSizeFromVkFormat(vk::Format format);
  */
 vk::Format getVkFormatFromString(const std::string &format);
 
-/** Get vk::ImageAspectFlags value for a given vk::Format data type.
- *
- *  @param[in] format vk::Format enum value
- *
- *  @return aspect mask for the format
- *
- */
-vk::ImageAspectFlags getImageAspectMaskForVkFormat(vk::Format format);
-
 /** Get NumPy dtype from vk::Format description.
  *
  *  @param[in] format vk::Format enum element.
