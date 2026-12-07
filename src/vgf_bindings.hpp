@@ -53,8 +53,8 @@ class VgfBindings {
     /// the caller; peer offsets are relative to the group's BoundMemoryInfo::offset.
     /// Omitted placements leave existing offsets unchanged (zero in a new binding
     /// set). Placements and backing regions must come from the same allocation
-    /// plan. WL validates them during prepare(). Image layout transitions remain
-    /// in SR's command flow.
+    /// plan. WL validates them during prepare(). SR establishes General at each
+    /// dispatch boundary; WL manages internal image transitions and restores General.
     void bind(workloadlib::BindingSet &bindings, const MemoryResolver &memory = {},
               const std::vector<AliasPeerPlacement> &placements = {}) const;
 

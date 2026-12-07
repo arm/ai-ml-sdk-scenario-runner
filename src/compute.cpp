@@ -720,6 +720,7 @@ void Compute::_recordVgf(const VgfDispatch &dispatch, const vk::raii::CommandBuf
         }
     };
     dispatch.execution->record(*commandBuffer, options);
+    // WL records internal dependencies independently of this command flag.
     // Segment queries bracket dispatches only. WL dependencies and final layout
     // restoration, followed by this optional SR boundary barrier, remain outside.
     if (dispatch.implicitBarrier) {

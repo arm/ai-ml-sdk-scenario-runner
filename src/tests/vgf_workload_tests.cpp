@@ -8,6 +8,7 @@
 #include "compute.hpp"
 #include "device_selection.hpp"
 #include "glsl_compiler.hpp"
+#include "scoped_dispatcher_hook.hpp"
 #include "vgf_bindings.hpp"
 #include "vgf_memory_plan.hpp"
 #include "vgf_view.hpp"
@@ -27,6 +28,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -184,6 +186,114 @@ TEST(VgfWorkload, RecordsSegmentsInOrderWithProfiling) {
     EXPECT_EQ(profile.commands[0].type, "ComputeDispatch");
     EXPECT_EQ(profile.commands[1].type, "ComputeDispatch");
     EXPECT_EQ(profile.timestamps.size(), 4u);
+}
+
+class ImageBarrierRecorder {
+  public:
+    ImageBarrierRecorder(const vk::raii::Device &device, VkImage image)
+        : image_(image), barrier_(device, &vk::raii::detail::DeviceDispatcher::vkCmdPipelineBarrier2, recordBarrier) {
+        if (active_) {
+            throw std::logic_error("An image barrier recorder is already active on this thread");
+        }
+        active_ = this;
+    }
+
+    ~ImageBarrierRecorder() { active_ = nullptr; }
+
+    ImageBarrierRecorder(const ImageBarrierRecorder &) = delete;
+    ImageBarrierRecorder &operator=(const ImageBarrierRecorder &) = delete;
+    ImageBarrierRecorder(ImageBarrierRecorder &&) = delete;
+    ImageBarrierRecorder &operator=(ImageBarrierRecorder &&) = delete;
+
+    std::vector<std::pair<VkImageLayout, VkImageLayout>> transitions;
+
+  private:
+    static VKAPI_ATTR void VKAPI_CALL recordBarrier(VkCommandBuffer command, const VkDependencyInfo *dependency) {
+        auto &self = *active_;
+        for (uint32_t i = 0; i < dependency->imageMemoryBarrierCount; ++i) {
+            const auto &barrier = dependency->pImageMemoryBarriers[i];
+            if (barrier.image == self.image_) {
+                self.transitions.emplace_back(barrier.oldLayout, barrier.newLayout);
+            }
+        }
+        self.barrier_.original()(command, dependency);
+    }
+
+    inline static thread_local ImageBarrierRecorder *active_ = nullptr;
+    VkImage image_;
+    test::ScopedDispatcherHook<PFN_vkCmdPipelineBarrier2> barrier_;
+};
+
+TEST(VgfWorkload, RestoresImageBoundaryLayoutAcrossRuns) {
+    TempFolder folder("vgf_image_boundary");
+    const auto code = GlslCompiler::get().compile(R"(
+#version 450
+layout(local_size_x = 1) in;
+layout(binding = 0) uniform sampler2D inputImage;
+layout(binding = 1) writeonly buffer Output { float value; };
+void main() { value = texelFetch(inputImage, ivec2(0), 0).r; }
+)",
+                                                  ShaderStage::Compute);
+    ASSERT_TRUE(code.first.empty()) << code.first;
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto module = encoder->AddModule(vgf::ModuleType::COMPUTE, "sample", "main", code.second);
+    const auto input =
+        encoder->AddInputResource(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FORMAT_R32_SFLOAT, {1, 1, 1}, {});
+    const auto output = encoder->AddOutputResource(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_FORMAT_R32_SFLOAT, {1}, {});
+    const auto inputSlot = encoder->AddBindingSlot(0, input);
+    const auto outputSlot = encoder->AddBindingSlot(1, output);
+    encoder->AddModelSequenceInputsOutputs({inputSlot}, {"image"}, {outputSlot}, {"output"});
+    encoder->AddSegmentInfo(module, "sample", {encoder->AddDescriptorSetInfo({inputSlot, outputSlot})}, {inputSlot},
+                            {outputSlot}, std::vector<vgf::GraphConstantBindingRef>{}, {1, 1, 1});
+    const auto source = writeVgf(folder, *encoder);
+    Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
+    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    DataManager resources;
+    const ImageId imageId{0};
+    ImageInfo info{};
+    info.shape = {1, 1, 1, 1};
+    info.format = info.targetFormat = vk::Format::eR32Sfloat;
+    info.isSampled = true;
+    info.mips = 1;
+    resources.createImage(imageId, info);
+    auto &image = resources.getImageMut(imageId);
+    image.setup(context);
+    image.allocateMemory(context);
+    const BufferId outputId{0};
+    resources.createBuffer(outputId, {"output", sizeof(float)});
+    auto &buffer = resources.getBufferMut(outputId);
+    buffer.setup(context);
+    buffer.allocateMemory(context);
+    const VgfBindings adapter(*source, execution->workload(), resources,
+                              {{0, 0, imageId, std::nullopt, vk::DescriptorType::eCombinedImageSampler},
+                               {0, 1, outputId, std::nullopt, vk::DescriptorType::eStorageBuffer}});
+    adapter.setResourceTilings(execution->session());
+    execution->session().configure();
+    auto bindings = execution->session().createBindingSet();
+    adapter.bind(bindings);
+    execution->prepare(bindings);
+
+    ImageBarrierRecorder recorder(context.device(), image.image());
+    Compute compute(context);
+    uint32_t queries = 0;
+    compute.registerVgfExecution(execution, "sample", queries, true);
+    compute.setupQueryPool(queries);
+    for (const float value : {3.0f, 7.0f}) {
+        image.upload(context, {&value, sizeof(value), info.shape, info.format});
+        image.transitionLayout(context, vk::ImageLayout::eGeneral);
+        compute.reset();
+        recorder.transitions.clear();
+        compute.submitAndWaitOnFence();
+        ASSERT_FALSE(recorder.transitions.empty());
+        EXPECT_EQ(recorder.transitions.front().first, VK_IMAGE_LAYOUT_GENERAL);
+        EXPECT_EQ(recorder.transitions.front().second, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        EXPECT_EQ(recorder.transitions.back().second, VK_IMAGE_LAYOUT_GENERAL);
+        const auto result = buffer.download(context);
+        ASSERT_EQ(result.data.size(), sizeof(float));
+        float actual = 0;
+        std::memcpy(&actual, result.data.data(), sizeof(actual));
+        EXPECT_FLOAT_EQ(actual, value);
+    }
 }
 
 TEST(VgfWorkload, RetainsContextualExternalResourceValidation) {

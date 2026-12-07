@@ -32,8 +32,8 @@ ShaderInfo resolveVgfShaderConfiguration(const VgfInfo &vgf, const DispatchVgfDa
                                          std::string_view entryPoint, bool hasEmbeddedCode);
 
 /// Apply SR's compute-segment settings before configuring the session.
-/// Graph executables retain their imported configuration. Replacements currently
-/// require the imported entry point; all intermediate resources remain WL-owned.
+/// Graph executables retain their imported configuration. Replacements may select
+/// their own entry point; all intermediate resources remain WL-owned.
 void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
                              const ResourceManager &resources);
 

@@ -71,7 +71,8 @@ class Compute {
 
     /// Record one prepared VGF workload, profiling its executables in workload
     /// order. Reserves two queries per executable in the scenario query pool.
-    /// The adapter must configure workload-internal barrier settings separately.
+    /// WL owns internal dependencies. The optional SR boundary barrier follows
+    /// the complete recording, including WL image-layout restoration.
     void registerVgfExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
                               uint32_t &nQueries, bool implicitBarrier);
 
