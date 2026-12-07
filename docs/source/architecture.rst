@@ -108,7 +108,7 @@ retains concrete resources and barrier objects, and ``GroupManager`` tracks
 allocation groups and their shared memory managers.
 
 ``Compute`` owns registered execution commands, command-buffer and submission
-state. Direct compute and standalone graph modules use a retained
+state. Direct compute, standalone graph modules and binaries, and optical flow use a retained
 ``WorkloadExecution`` as described below; legacy paths use ``Pipeline`` wrappers
 and descriptors. Each wrapper owns the
 Vulkan® objects for its dispatch, including graph sessions and their memory
@@ -121,10 +121,9 @@ graph, fragment and optical-flow work.
 Workload Library boundary
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-For ``dispatch_compute`` and ``dispatch_data_graph``, Scenario Runner creates a
-standalone Workload Library workload, configures its session and prepares a
-binding snapshot through ``prepareComputeExecution()`` or
-``prepareStandaloneDataGraph()``. It registers the resulting execution with
+For ``dispatch_compute``, ``dispatch_data_graph``, ``dispatch_data_graph_binary``
+and ``dispatch_optical_flow``, Scenario Runner creates a standalone Workload Library
+workload, configures its session and prepares a binding snapshot. It registers the execution with
 ``Compute::registerWorkloadExecution()``. The bridge provides these roles:
 
 - ``WorkloadRuntime`` wraps the existing scenario context and queue.
@@ -162,6 +161,8 @@ Construction order
 definitions for VGF dispatches and adds their memory-group relationships. It
 then finalizes the groups and creates runtime wrappers for buffers, images,
 tensors and raw data, including the resources introduced by VGF expansion.
+It combines each image's optical-flow usage flags across all dispatches and
+uses them to check tiling support and create the Vulkan® image.
 
 Buffer and image setup precedes tensor setup. Setup creates the Vulkan® objects,
 collects memory requirements and, for images, records layout information needed
@@ -335,7 +336,7 @@ Dispatch preparation
 
 ``ScenarioImpl::setupRuntimeCommands()`` visits the scenario command sequence
 and selects a preparation path for each dispatch. ``Compute`` retains direct
-compute and standalone graph-module workloads through ``WorkloadExecution`` and
+compute, standalone graph modules and binaries, and optical flow through ``WorkloadExecution`` and
 legacy dispatches through ``Pipeline`` objects and registered commands. Preparation determines code,
 layouts and session state and connects them to concrete resources. These steps
 do not submit the dispatch to the GPU.
@@ -455,11 +456,11 @@ commands refer to the resulting pipeline and concrete descriptor resources.
 Graph resource descriptions additionally carry the tensor shape, format, strides
 or image-layout metadata needed for graph pipeline creation.
 
-For direct compute and standalone graph modules, Workload Library owns the
+For direct compute, standalone graph modules and binaries, and optical flow, Workload Library owns the
 pipeline and descriptor layouts through the session retained by
 ``WorkloadExecution``; the prepared snapshot
 supplies the bound resources and, for compute, push constants when recording.
-Workload Library also owns standalone graph session allocations.
+Workload Library also owns standalone graph session allocations, including optical-flow cache memory.
 
 A graph ``Pipeline`` owns its Vulkan® graph pipeline session. Session setup queries
 memory bind points, allocates memory for nonzero memory requirements and binds
@@ -467,8 +468,7 @@ those allocations to the session. These allocations belong to the pipeline's
 session state; they are separate from the resource-group allocations described
 above and from graph constant payloads. Ordinary session allocations request
 device-local memory; the optional session-memory dump mode instead requests
-host-visible, coherent storage. Optical-flow sessions also request their
-optical-flow cache state through session creation flags.
+host-visible, coherent storage.
 
 Graph binary preparation reads a ``RawData`` mapping rather than a shader module.
 It checks the public binary header and device-required data alignment, passes
@@ -476,16 +476,15 @@ an optional pipeline identifier and ``useApplicationStorage`` selection, and
 checks pipeline creation success. The scenario retains the mapped source through
 its raw-data resource, including when application storage is selected. Binary
 validation does not establish that a binary is executable on every device.
-The binary path creates its descriptor/pipeline layouts and graph session through
-the legacy ``Pipeline`` wrapper and bypasses Vulkan® pipeline caches.
+Workload Library creates the standalone binary's pipeline and session. VGF segments
+with external binaries use the legacy ``Pipeline`` wrapper. Both bypass Vulkan® pipeline caches.
 
 Neural statistics collection is configured while creating the graph pipeline
-and session. The collection request enables the pipeline statistics creation
-input; the selected statistics mode is supplied to session creation. Both graph
-module and graph binary preparation, including VGF graph segments, pass these
-options to their session setup. Standalone graph modules receive them through
-Workload Library session options. The required feature/extension support is
-checked while establishing the context.
+and session. The collection request enables statistics at pipeline creation,
+and the selected mode is supplied at session creation. Standalone graph modules,
+graph binaries and optical flow receive these settings through Workload Library
+session options. VGF graph segments pass them to the legacy pipeline and session
+setup. The required feature/extension support is checked while establishing the context.
 
 Statistics use their own session bind point. For a nonzero statistics memory
 requirement, the session owner allocates host-visible, coherent memory and retains

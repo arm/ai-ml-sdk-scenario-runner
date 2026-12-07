@@ -29,9 +29,10 @@ class Image {
     /// \param ctx           Contextual information about the Vulkan instance
     /// \param memoryManager Memory manager for this resource
     /// \param generateMipmaps Whether known initialization data requires mip generation
+    /// \param opticalUsage Combined optical roles of this image in the scenario
     void setup(const Context &ctx,
                std::shared_ptr<ResourceMemoryManager> memoryManager = std::make_shared<ResourceMemoryManager>(),
-               bool generateMipmaps = false);
+               bool generateMipmaps = false, vk::DataGraphOpticalFlowImageUsageFlagsARM opticalUsage = {});
 
     /// \brief Image accessor
     /// \return The underlying Vulkan® image
@@ -78,6 +79,8 @@ class Image {
 
     vk::ImageTiling tiling() const;
     vk::Extent3D mipExtent(uint32_t mip) const;
+    vk::ImageUsageFlags usage() const { return _usage; }
+    vk::DataGraphOpticalFlowImageUsageFlagsARM opticalFlowUsage() const { return _opticalFlowUsage; }
 
     const std::string &debugName() const;
     const ImageInfo &getInfo() const { return _imageInfo; }
@@ -86,7 +89,8 @@ class Image {
     uint64_t dataSize() const;
 
   private:
-    vk::ImageCreateInfo createInfoFor(vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::Extent3D extent) const;
+    vk::ImageCreateInfo createInfoFor(vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::Extent3D extent,
+                                      const vk::DataGraphOpticalFlowImageFormatInfoARM &opticalFormat) const;
     void validateMipLevel(uint32_t mip) const;
     uint64_t baseDataSize() const;
     uint64_t mipChainDataSize(uint32_t mipLevels) const;
@@ -102,6 +106,8 @@ class Image {
     std::vector<vk::raii::ImageView> _imageViewMips;
     mutable vk::ImageLayout _targetLayout{};
     vk::ImageTiling _tiling{};
+    vk::ImageUsageFlags _usage;
+    vk::DataGraphOpticalFlowImageUsageFlagsARM _opticalFlowUsage;
 };
 
 } // namespace mlsdk::scenariorunner

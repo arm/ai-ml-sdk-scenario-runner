@@ -140,7 +140,8 @@ Image::Image(const ImageInfo &imageInfo) : _imageInfo(imageInfo) {}
 
 Image::Image(ImageInfo &&imageInfo) : _imageInfo(std::move(imageInfo)) {}
 
-vk::ImageCreateInfo Image::createInfoFor(vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::Extent3D extent) const {
+vk::ImageCreateInfo Image::createInfoFor(vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::Extent3D extent,
+                                         const vk::DataGraphOpticalFlowImageFormatInfoARM &opticalFormat) const {
     if (_memoryManager->isTensorAliased() && tiling != vk::ImageTiling::eLinear) {
         usage |= vk::ImageUsageFlagBits::eTensorAliasingARM;
     }
@@ -156,10 +157,12 @@ vk::ImageCreateInfo Image::createInfoFor(vk::ImageTiling tiling, vk::ImageUsageF
             usage,
             vk::SharingMode::eExclusive,
             /*queueFamilyIndices=*/{},
-            vk::ImageLayout::eUndefined};
+            vk::ImageLayout::eUndefined,
+            opticalFormat.usage ? &opticalFormat : nullptr};
 }
 
-void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> memoryManager, bool generateMipmaps) {
+void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> memoryManager, bool generateMipmaps,
+                  vk::DataGraphOpticalFlowImageUsageFlagsARM opticalUsage) {
     _memoryManager = std::move(memoryManager);
 
     // Create image
@@ -200,8 +203,9 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
     // Force D32S8 to D32 because of limited tiling support for stencil formats.
     _dataType = (_imageInfo.format == vk::Format::eD32SfloatS8Uint) ? vk::Format::eD32Sfloat : _imageInfo.format;
 
+    const vk::DataGraphOpticalFlowImageFormatInfoARM opticalFormat(opticalUsage);
     const auto maxMipLevels = [&](vk::ImageTiling tiling) -> uint32_t {
-        const auto image = createInfoFor(tiling, usageFlags, extent);
+        const auto image = createInfoFor(tiling, usageFlags, extent, opticalFormat);
         const vk::PhysicalDeviceImageFormatInfo2 query(image.format, image.imageType, image.tiling, image.usage,
                                                        image.flags, image.pNext);
         try {
@@ -254,8 +258,10 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
         _tiling = *selectedTiling;
     }
 
-    const auto imageCreateInfo = createInfoFor(_tiling, usageFlags, extent);
+    const auto imageCreateInfo = createInfoFor(_tiling, usageFlags, extent, opticalFormat);
     _image = vk::raii::Image(ctx.device(), imageCreateInfo);
+    _usage = imageCreateInfo.usage;
+    _opticalFlowUsage = opticalUsage;
 
     trySetVkRaiiObjectDebugName(ctx, _image, _imageInfo.debugName);
 

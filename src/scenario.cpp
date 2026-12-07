@@ -22,7 +22,6 @@
 #include "image_formats.hpp"
 #include "iresource.hpp"
 #include "logging.hpp"
-#include "optical_flow_utils.hpp"
 #include "profiling_json_writer.hpp"
 #include "resource_manager.hpp"
 #include "scenario_build_data.hpp"
@@ -31,6 +30,7 @@
 
 #include "workload_compute.hpp"
 #include "workload_data_graph.hpp"
+#include "workload_optical_flow.hpp"
 #include "workload_runtime.hpp"
 
 #include <algorithm>
@@ -84,6 +84,9 @@ class ScenarioImpl final : public Scenario {
     void createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries, const VgfBindings &bindings);
     void createDataGraphBinaryPipeline(const DispatchDataGraphBinaryData &dispatchDataGraphBinary, uint32_t &nQueries);
     void createDataGraphPipeline(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries);
+    template <typename Dispatch, typename Prepare>
+    void registerStandaloneGraph(const Dispatch &dispatch, const std::string &pipelineName, uint32_t &nQueries,
+                                 Prepare prepare);
     void createFragmentPipeline(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries);
     void createOpticalFlowPipeline(const DispatchOpticalFlowData &dispatchOpticalFlow, uint32_t &nQueries);
     void createPipeline(uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
@@ -232,45 +235,6 @@ Id resolveResourceUid(const std::unordered_map<Guid, TypedResourceId> &resourceI
     }
     throw std::runtime_error("Scenario::" + std::string(operation) + ": resource UID '" + std::string(uid) +
                              "' does not identify a " + std::string(resourceType) + " resource.");
-}
-
-// Map performance level to Vulkan enum
-auto getOpticalFlowPerformanceLevel(OpticalFlowPerformanceLevel performanceLevel) {
-    switch (performanceLevel) {
-    case OpticalFlowPerformanceLevel::Unknown:
-        return vk::DataGraphOpticalFlowPerformanceLevelARM::eUnknown;
-    case OpticalFlowPerformanceLevel::Slow:
-        return vk::DataGraphOpticalFlowPerformanceLevelARM::eSlow;
-    case OpticalFlowPerformanceLevel::Medium:
-        return vk::DataGraphOpticalFlowPerformanceLevelARM::eMedium;
-    case OpticalFlowPerformanceLevel::Fast:
-        return vk::DataGraphOpticalFlowPerformanceLevelARM::eFast;
-    default:
-        throw std::runtime_error("Unrecognised performance level, expected unknown, slow, medium, or fast.");
-    }
-}
-
-// Map grid size to Vulkan enums
-auto getOpticalFlowGridSize(OpticalFlowGridSize gridSize) {
-    switch (gridSize) {
-    case OpticalFlowGridSize::e1x1:
-        return vk::DataGraphOpticalFlowGridSizeFlagBitsARM::e1X1;
-    case OpticalFlowGridSize::e2x2:
-        return vk::DataGraphOpticalFlowGridSizeFlagBitsARM::e2X2;
-    case OpticalFlowGridSize::e4x4:
-        return vk::DataGraphOpticalFlowGridSizeFlagBitsARM::e4X4;
-    case OpticalFlowGridSize::e8x8:
-        return vk::DataGraphOpticalFlowGridSizeFlagBitsARM::e8X8;
-    default:
-        throw std::runtime_error("Unrecognised grid size, expected 1x1, 2x2, 4x4, or 8x8.");
-    }
-}
-
-void verifyOpticalFlowData(const DataManager &dataManager, const DispatchOpticalFlowData &dispatchOpticalFlow) {
-    verifyOpticalFlowConfig(dataManager, dispatchOpticalFlow.searchImage, dispatchOpticalFlow.templateImage,
-                            dispatchOpticalFlow.outputImage, dispatchOpticalFlow.hintMotionVectors,
-                            dispatchOpticalFlow.outputCost, dispatchOpticalFlow.width, dispatchOpticalFlow.height,
-                            dispatchOpticalFlow.gridSize);
 }
 
 std::pair<const char *, size_t> getPushConstantData(const std::optional<RawDataId> &pushData,
@@ -632,6 +596,14 @@ ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
         const auto id = entry.id;
         _dataManager.getBufferMut(id).setup(_ctx, _groupManager.getMemoryManager(id));
     }
+    std::unordered_map<ImageId, vk::DataGraphOpticalFlowImageUsageFlagsARM> opticalUsages;
+    for (const auto &command : _commands) {
+        if (const auto *optical = std::get_if<DispatchOpticalFlowData>(&command)) {
+            for (const auto &binding : opticalFlowImageBindings(*optical)) {
+                opticalUsages[binding.image] |= binding.usage;
+            }
+        }
+    }
     for (const auto &entry : _resources.images()) {
         const auto id = entry.id;
         // Require blit capabilities for initial uploads with missing mips; otherwise prefer them for later uploads.
@@ -640,7 +612,10 @@ ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
             return imageInit && imageInit->id == id && imageInit->data.has_value() &&
                    imageInit->data->mipLevels < entry.info.mips;
         });
-        _dataManager.getImageMut(id).setup(_ctx, _groupManager.getMemoryManager(id), generatesMips);
+        const auto usage = opticalUsages.find(id);
+        const auto opticalUsage =
+            usage == opticalUsages.end() ? vk::DataGraphOpticalFlowImageUsageFlagsARM{} : usage->second;
+        _dataManager.getImageMut(id).setup(_ctx, _groupManager.getMemoryManager(id), generatesMips, opticalUsage);
     }
 
     // Setup tensors, aliasing tensors are dependent on other resources having been constructed
@@ -762,10 +737,7 @@ void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindi
         [&](const DispatchDataGraphBinaryData &data) { createDataGraphBinaryPipeline(data, nQueries); },
         [&](const DispatchDataGraphData &data) { createDataGraphPipeline(data, nQueries); },
         [&](const DispatchFragmentData &data) { createFragmentPipeline(data, nQueries); },
-        [&](const DispatchOpticalFlowData &data) {
-            verifyOpticalFlowData(_dataManager, data);
-            createOpticalFlowPipeline(data, nQueries);
-        },
+        [&](const DispatchOpticalFlowData &data) { createOpticalFlowPipeline(data, nQueries); },
         [&](const FrameBoundaryData &data) {
             if (_ctx._optionals.mark_boundary) {
                 _compute.registerFrameBoundary(data, _dataManager);
@@ -961,71 +933,46 @@ void ScenarioImpl::createDataGraphBinaryPipeline(const DispatchDataGraphBinaryDa
     mlsdk::logging::debug("Graph Pipeline: " + binary.debugName() + " created");
 }
 
-void ScenarioImpl::createDataGraphPipeline(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries) {
-    registerAliasedLayoutTransitions(dispatchDataGraph.bindings);
-    const auto &shaderInfo = getShader(dispatchDataGraph.graphShader);
+template <typename Dispatch, typename Prepare>
+void ScenarioImpl::registerStandaloneGraph(const Dispatch &dispatch, const std::string &pipelineName,
+                                           uint32_t &nQueries, Prepare prepare) {
     const auto options = workloadSessionOptions();
-
-    PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + shaderInfo.debugName, "Pipeline Setup");
     std::shared_ptr<WorkloadExecution> execution;
     try {
-        execution = prepareStandaloneDataGraph(workloadRuntime(), dispatchDataGraph, _resources, _dataManager, options);
+        execution = prepare(options);
     } catch (const vk::SystemError &error) {
         if (options.failOnCompileRequired &&
             error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
-            throw std::runtime_error("Pipeline cache miss for pipeline: " + shaderInfo.debugName);
+            throw std::runtime_error("Pipeline cache miss for pipeline: " + pipelineName);
         }
         throw;
     }
-    checkWorkloadPipelineCache(execution->session(), execution->workload().executable(0), shaderInfo.debugName);
+    checkWorkloadPipelineCache(execution->session(), execution->workload().executable(0), pipelineName);
     _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-    _compute.registerWorkloadExecution(std::move(execution), dispatchDataGraph.debugName,
-                                       {"DataGraphDispatch", dispatchDataGraph.debugName},
-                                       dispatchDataGraph.implicitBarrier);
+    _compute.registerWorkloadExecution(std::move(execution), dispatch.debugName,
+                                       {"DataGraphDispatch", dispatch.debugName}, dispatch.implicitBarrier);
     _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-    mlsdk::logging::debug("Graph Pipeline: " + shaderInfo.debugName + " created");
 }
 
-void ScenarioImpl::createOpticalFlowPipeline(const DispatchOpticalFlowData &dispatchOpticalFlow, uint32_t &nQueries) {
-    const std::vector<TypedBinding> emptyBindings{};
-    const Compute::PipelineCreateArguments args{dispatchOpticalFlow.debugName, emptyBindings, _pipelineCache};
+void ScenarioImpl::createDataGraphPipeline(const DispatchDataGraphData &dispatch, uint32_t &nQueries) {
+    registerAliasedLayoutTransitions(dispatch.bindings);
+    const auto &shader = getShader(dispatch.graphShader);
+    PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + shader.debugName, "Pipeline Setup");
+    registerStandaloneGraph(dispatch, shader.debugName, nQueries, [&](const auto &options) {
+        return prepareStandaloneDataGraph(workloadRuntime(), dispatch, _resources, _dataManager, options);
+    });
+    mlsdk::logging::debug("Graph Pipeline: " + shader.debugName + " created");
+}
 
-    const auto perfLevel = getOpticalFlowPerformanceLevel(dispatchOpticalFlow.performanceLevel);
-    const auto gridSize = getOpticalFlowGridSize(dispatchOpticalFlow.gridSize);
-
-    PerfCounterGuard guard(_perfCounters, "Create Optical Flow Pipeline: " + dispatchOpticalFlow.debugName,
-                           "Pipeline Setup");
-
-    std::vector<TypedBinding> bindings;
-    bindings.reserve(5);
-    bindings.emplace_back(dispatchOpticalFlow.searchImage);
-    bindings.emplace_back(dispatchOpticalFlow.templateImage);
-    bindings.emplace_back(dispatchOpticalFlow.outputImage);
-    if (dispatchOpticalFlow.hintMotionVectors.has_value()) {
-        bindings.emplace_back(dispatchOpticalFlow.hintMotionVectors.value());
+void ScenarioImpl::createOpticalFlowPipeline(const DispatchOpticalFlowData &dispatch, uint32_t &nQueries) {
+    PerfCounterGuard guard(_perfCounters, "Create Optical Flow Pipeline: " + dispatch.debugName, "Pipeline Setup");
+    for (const auto &binding : opticalFlowImageBindings(dispatch)) {
+        registerAliasedImageLayoutTransition(binding.image);
     }
-    if (dispatchOpticalFlow.outputCost.has_value()) {
-        bindings.emplace_back(dispatchOpticalFlow.outputCost.value());
-    }
-    registerAliasedLayoutTransitions(bindings);
-    _compute.createPipeline(args, _dataManager, dispatchOpticalFlow.searchImage, dispatchOpticalFlow.templateImage,
-                            dispatchOpticalFlow.outputImage, dispatchOpticalFlow.hintMotionVectors,
-                            dispatchOpticalFlow.outputCost, perfLevel, gridSize, dispatchOpticalFlow.width,
-                            dispatchOpticalFlow.height);
-
-    // Optical flow is a data graph pipeline; profile it as such.
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-
-    Compute::OpticalFlowDispatchInfo dispatchInfo{};
-    dispatchInfo.opticalFlowFlags = vk::DataGraphOpticalFlowExecuteFlagsARM{dispatchOpticalFlow.executionFlags};
-    dispatchInfo.meanFlowL1NormHint = dispatchOpticalFlow.meanFlowL1NormHint;
-
-    _compute.registerPipelineFenced(_dataManager, bindings, nullptr, 0, dispatchOpticalFlow.implicitBarrier, {},
-                                    dispatchInfo);
-
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-
-    mlsdk::logging::debug("Optical Flow Pipeline: " + dispatchOpticalFlow.debugName + " created");
+    registerStandaloneGraph(dispatch, dispatch.debugName, nQueries, [&](const auto &options) {
+        return prepareStandaloneOpticalFlow(workloadRuntime(), dispatch, _dataManager, options);
+    });
+    mlsdk::logging::debug("Optical Flow Pipeline: " + dispatch.debugName + " created");
 }
 
 void ScenarioImpl::createPipeline(const uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,

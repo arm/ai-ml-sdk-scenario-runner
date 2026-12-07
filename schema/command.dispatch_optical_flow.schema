@@ -97,7 +97,7 @@
                 "id": {},
                 "set": {},
                 "resource_ref": {},
-                "lod": {}
+                "lod": {"default": 0}
             }
         }
     }
