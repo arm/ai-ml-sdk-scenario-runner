@@ -23,7 +23,7 @@ else (retained legacy case)
   :Read next segment in sequence order;
   :Resolve model-resource indices\nto SR resource IDs;
   if (Module kind?) then (graph)
-   :Create graph module or binary pipeline/session;
+   :Create graph module or experimental binary pipeline/session;
   else (compute)
    :Select substitution or embedded code;\ncreate compute pipeline;
   endif

@@ -22,8 +22,8 @@ scenario *-- definitions
 scenario *-- resources
 scenario *-- groups
 scenario *-- compute
-compute *-- pipelines
-compute *-- workload
+compute *-- pipelines : Legacy VGF and fragment
+compute *-- workload : Standalone compute, graph modules, and optical flow;\nexperimental standalone graph binaries;\neligible VGF workloads
 definitions -[hidden]right-> resources
 resources -[hidden]down-> groups
 compute ..> context : uses
