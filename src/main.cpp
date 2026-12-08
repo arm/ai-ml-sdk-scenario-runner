@@ -10,7 +10,7 @@
 #include "version.hpp"
 
 #include <argparse/argparse.hpp>
-#include <vgf/logging.hpp>
+#include <vgf-utils/logging.hpp>
 
 #include <chrono>
 #include <ctime>
@@ -114,7 +114,7 @@ void configureLogging() {
     setDefaultLoggerName("Scenario-Runner");
     setDefaultLogLevel(LogLevel::Info);
     setDefaultHandler(loggingHandler);
-    mlsdk::vgflib::logging::EnableLogging(vgfLoggingHandler);
+    mlsdk::vgfutils::logging::EnableLogging(vgfLoggingHandler);
 }
 
 int runScenarioRunner(int argc, const char **argv) {
@@ -373,7 +373,7 @@ void configureAndroidLogging() {
     setDefaultLoggerName("Scenario-Runner");
     setDefaultLogLevel(LogLevel::Info);
     setDefaultHandler(androidLoggingHandler);
-    mlsdk::vgflib::logging::EnableLogging(vgfLoggingHandler);
+    mlsdk::vgfutils::logging::EnableLogging(vgfLoggingHandler);
 }
 
 namespace {
