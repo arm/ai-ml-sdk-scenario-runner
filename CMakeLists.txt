@@ -115,9 +115,12 @@ endif()
 
 add_subdirectory(src)
 
-add_executable(scenario-runner
+set(SCENARIO_RUNNER_CLI_SOURCES
     src/main.cpp
+    src/repeat_interrupt_handler.cpp
+    src/repeat_options.cpp
 )
+add_executable(scenario-runner ${SCENARIO_RUNNER_CLI_SOURCES})
 target_link_libraries(scenario-runner PRIVATE
     ScenarioRunnerLib
     argparse::argparse
@@ -130,9 +133,7 @@ add_subdirectory(samples)
 
 if(ANDROID)
     target_link_libraries(scenario-runner PRIVATE log)
-    add_library(scenario_runner_jni SHARED
-        src/main.cpp
-    )
+    add_library(scenario_runner_jni SHARED ${SCENARIO_RUNNER_CLI_SOURCES})
     target_link_libraries(scenario_runner_jni PRIVATE
         ScenarioRunnerLib
         argparse::argparse
