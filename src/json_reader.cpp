@@ -545,9 +545,8 @@ void from_json(const json &j, DispatchOpticalFlowDesc &dispatchOpticalFlow) {
             "Invalid optical flow performance_level value. Expected one of: unknown, slow, medium, fast.");
     }
     parseOptionalField(j, "mean_flow_l1_norm_hint", dispatchOpticalFlow.meanFlowL1NormHint);
-    if (dispatchOpticalFlow.meanFlowL1NormHint >= std::max(dispatchOpticalFlow.width, dispatchOpticalFlow.height)) {
-        throw std::runtime_error(
-            "Invalid optical flow mean_flow_l1_norm_hint value. Expected 0 or < max(width, height).");
+    if (dispatchOpticalFlow.meanFlowL1NormHint > std::max(dispatchOpticalFlow.width, dispatchOpticalFlow.height)) {
+        throw std::runtime_error("Optical flow mean_flow_l1_norm_hint must be <= max(width, height).");
     }
 
     parseOptionalField(j, "implicit_barrier", dispatchOpticalFlow.implicitBarrier);

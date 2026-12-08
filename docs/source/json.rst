@@ -679,7 +679,7 @@ See the `Vulkan® optical-flow specification
       grid_size: enum = (1x1|2x2|4x4|8x8), // corresponds to VkDataGraphOpticalFlowGridSizeFlagBitsARM
       performance_level: enum(default=medium) = (unknown|slow|medium|fast), // corresponds to VkDataGraphOpticalFlowPerformanceLevelARM
       execution_flags: [enum(disable_temporal_hints|input_unchanged|reference_unchanged|input_is_previous_reference|reference_is_previous_input)](default=[]), // optional execution flags
-      mean_flow_l1_norm_hint: int(default=0), // optional mean-flow hint; 0 means no hint
+      mean_flow_l1_norm_hint: int(default=0), // 0 (no hint) through max(width, height), inclusive
       implicit_barrier:boolean(default=true), // inclusion of implicit memory barrier
       bindings: class optical_flow_bindings // image bindings for optical-flow inputs and outputs
   }

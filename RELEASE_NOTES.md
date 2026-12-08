@@ -40,6 +40,8 @@
 
 ### Bug Fixes
 
+- Accept an optical-flow `mean_flow_l1_norm_hint` equal to the larger input
+  image dimension in scenario JSON.
 - Prefer the dependency checkout's Vulkan® headers on Darwin, including when
   workload-lib creates the header target, to avoid compiling out block-scaled
   tensor support when older installed headers take precedence.

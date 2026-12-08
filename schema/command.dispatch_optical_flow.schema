@@ -43,7 +43,7 @@
             "type": "integer",
             "minimum": 0,
             "default": 0,
-            "description": "Corresponding to VkDataGraphPipelineOpticalFlowDispatchInfoARM::meanFlowL1NormHint. This is a mean-flow hint (not a direct block-match limit control). 0 means no hint."
+            "description": "Corresponding to VkDataGraphPipelineOpticalFlowDispatchInfoARM::meanFlowL1NormHint. This is a mean-flow hint (not a direct block-match limit control). Values range from 0 to max(width, height), inclusive. 0 means no hint."
         },
         "implicit_barrier": {
             "type": "boolean",
