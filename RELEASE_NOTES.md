@@ -36,6 +36,7 @@
 
 - Preserve existing profiling and performance-counter reports when the CLI
   checks their paths before loading the scenario.
+- Preserve all supplied mip levels when loading depth from a `D32_FLOAT_S8X24_UINT` DDS image.
 - Accept an optical-flow `mean_flow_l1_norm_hint` equal to the larger input
   image dimension in scenario JSON.
 - Fixed mipmapped image initialization and generation, including dimensions

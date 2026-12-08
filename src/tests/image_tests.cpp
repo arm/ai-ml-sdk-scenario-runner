@@ -14,6 +14,7 @@
 #include "utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <numeric>
@@ -349,6 +350,60 @@ TEST(ImageInMemoryTransfer, CompleteMipChainDoesNotRequireBlitSupport) {
     }
     EXPECT_EQ(image.getImageLayout(), previousLayout);
     EXPECT_EQ(downloadMipChain(ctx, image, *memoryManager), payload);
+}
+
+TEST(Scenario, PreservesDepthMipsWhenIgnoringDDSStencil) {
+    TempFolder tempFolder("scenario_depth_stencil_mips");
+    const auto sourcePath = tempFolder.relative("depth.dds");
+    const std::array<float, 3> depths{0.25f, 0.5f, 0.75f};
+    {
+        auto header = generateDefaultDDSHeader(4, 4, 8, DXGI_FORMAT_D32_FLOAT_S8X24_UINT);
+        header.header.mipMapCount = 3;
+        header.header.flags |= 0x20000; // DDSD_MIPMAPCOUNT
+        header.header.caps |= 0x400008; // DDSCAPS_MIPMAP | DDSCAPS_COMPLEX
+        std::ofstream file(sourcePath, std::ios::binary);
+        saveHeaderToDDS(header, file);
+        const uint32_t stencil = 5;
+        uint32_t width = 4;
+        for (const float depth : depths) {
+            for (uint32_t i = 0; i < width * width; ++i) {
+                file.write(reinterpret_cast<const char *>(&depth), sizeof(depth));
+                file.write(reinterpret_cast<const char *>(&stencil), sizeof(stencil));
+            }
+            width /= 2;
+        }
+    }
+    std::ofstream(tempFolder.relative("inspect.comp")) << R"(
+        #version 450
+        layout(local_size_x = 1) in;
+        layout(set = 0, binding = 0) uniform sampler2D inputImage;
+        layout(set = 0, binding = 1) writeonly buffer Results { float depths[]; } results;
+        void main() {
+            int mip = int(gl_GlobalInvocationID.x);
+            results.depths[mip] = texelFetch(inputImage, ivec2(0), mip).r;
+        }
+    )";
+    const auto scenarioPath = tempFolder.relative("scenario.json");
+    std::ofstream(scenarioPath) << R"({
+        "resources": [
+            {"image": {"uid": "depth", "dims": [1, 4, 4, 1], "mips": 3, "src": "depth.dds",
+                       "format": "VK_FORMAT_R32_SFLOAT", "shader_access": "readonly"}},
+            {"buffer": {"uid": "results", "size": 12, "shader_access": "writeonly"}},
+            {"shader": {"uid": "inspect", "src": "inspect.comp", "type": "GLSL"}}
+        ],
+        "commands": [{"dispatch_compute": {
+            "shader_ref": "inspect", "rangeND": [3, 1, 1],
+            "bindings": [{"id": 0, "set": 0, "resource_ref": "depth"},
+                         {"id": 1, "set": 0, "resource_ref": "results"}]
+        }}]
+    })";
+    auto scenario = ScenarioJsonFactory::make(scenarioPath);
+    scenario->run();
+    const auto result = scenario->download(scenario->getBufferId("results"));
+    std::array<float, 3> sampledDepths{};
+    ASSERT_EQ(result.data.size(), sizeof(sampledDepths));
+    std::memcpy(sampledDepths.data(), result.data.data(), sizeof(sampledDepths));
+    EXPECT_EQ(sampledDepths, depths);
 }
 
 TEST(Scenario, SelectsMipGenerationRequirementsFromSourceMipCount) {

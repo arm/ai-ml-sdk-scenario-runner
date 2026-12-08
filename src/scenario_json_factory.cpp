@@ -105,16 +105,31 @@ ImageData loadImageData(const ImageDesc &desc, const ImageInfo &info) {
 
     if ((dataType == vk::Format::eR32Sfloat || dataType == vk::Format::eD32Sfloat) &&
         fileFormat == vk::Format::eD32SfloatS8Uint) {
-        std::vector<std::byte> depthData(baseDataSize);
+        const auto depthStencilSize = elementSizeFromVkFormat(fileFormat);
+        const auto depthSize = elementSizeFromVkFormat(dataType);
+        const auto availableTexels = data.size() / depthStencilSize;
+        size_t texelCount = 0;
+        auto width = desc.dims[1];
+        auto height = desc.dims[2];
+        for (uint32_t mip = 0; mip < mipLevels; ++mip) {
+            const auto mipTexels = uint64_t{width} * height;
+            if (mipTexels > availableTexels - texelCount) {
+                throw std::runtime_error("Incomplete depth-stencil DDS mip level " + std::to_string(mip) + " in " +
+                                         desc.src.value());
+            }
+            texelCount += static_cast<size_t>(mipTexels);
+            width = std::max(width / 2u, 1u);
+            height = std::max(height / 2u, 1u);
+        }
+
+        std::vector<std::byte> depthData(texelCount * depthSize);
         bool hasStencilData = false;
-        for (uint64_t i = 0; i < totalElementsFromShape(info.shape); ++i) {
-            const auto depthStencilIndex = i * elementSizeFromVkFormat(fileFormat);
-            const auto depthIndex = i * elementSizeFromVkFormat(dataType);
-            if (data[depthStencilIndex + 4] != std::byte{0}) {
+        for (size_t i = 0; i < texelCount; ++i) {
+            const auto depthStencilIndex = i * depthStencilSize;
+            if (data[depthStencilIndex + depthSize] != std::byte{0}) {
                 hasStencilData = true;
             }
-            std::memcpy(depthData.data() + depthIndex, data.data() + depthStencilIndex,
-                        elementSizeFromVkFormat(dataType));
+            std::memcpy(depthData.data() + (i * depthSize), data.data() + depthStencilIndex, depthSize);
         }
         if (hasStencilData) {
             mlsdk::logging::warning("Ignoring stencil data");
