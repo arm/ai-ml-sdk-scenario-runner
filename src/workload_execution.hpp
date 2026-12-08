@@ -8,10 +8,10 @@
 
 #include "mlworkloadlib/session.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace mlsdk::scenariorunner {
@@ -24,14 +24,11 @@ class VgfView;
 /// Bound SR resources must outlive this object and GPU completion.
 class WorkloadExecution {
   public:
+    using WorkloadFactory = std::function<workloadlib::Workload()>;
+
     /// Construct the immovable workload directly in its final location.
-    /// Invoke the factory directly: older Android libc++ versions reject
-    /// std::function factories with an immovable return type.
-    template <typename WorkloadFactory>
-    WorkloadExecution(std::shared_ptr<WorkloadRuntime> runtime, WorkloadFactory &&createWorkload,
-                      workloadlib::SessionOptions options = {})
-        : _runtime(std::move(runtime)), _workload(std::forward<WorkloadFactory>(createWorkload)()),
-          _session(requireRuntime(_runtime).context(), _workload, options) {}
+    WorkloadExecution(std::shared_ptr<WorkloadRuntime> runtime, const WorkloadFactory &createWorkload,
+                      workloadlib::SessionOptions options = {});
     ~WorkloadExecution() = default;
 
     /// Import one VGF dispatch, retaining the mapped bytes until the workload
@@ -61,8 +58,6 @@ class WorkloadExecution {
     void record(vk::CommandBuffer commandBuffer, const workloadlib::RecordOptions &options = {});
 
   private:
-    static WorkloadRuntime &requireRuntime(const std::shared_ptr<WorkloadRuntime> &owner);
-
     // Declaration order is intentional: borrowed objects are destroyed last.
     std::shared_ptr<WorkloadRuntime> _runtime;
     std::shared_ptr<const VgfView> _vgfSource;
