@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <numeric>
+#include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -122,7 +123,7 @@ constexpr auto imageTransferFeatures = vk::FormatFeatureFlagBits::eSampledImage 
 constexpr auto mipGenerationFeatures = vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eBlitDst |
                                        vk::FormatFeatureFlagBits::eSampledImageFilterLinear;
 
-class ImageAutomaticTiling : public testing::TestWithParam<bool> {};
+class ImageAutomaticTiling : public testing::TestWithParam<std::tuple<bool, vk::Extent2D>> {};
 } // namespace
 
 TEST(Scenario, ScenarioSupportsImageTransfers) {
@@ -416,9 +417,10 @@ TEST_P(ImageAutomaticTiling, GeneratesMissingMipsWithAutomaticTiling) {
         GTEST_SKIP() << "RGBA8 sampled image mip generation unavailable";
     }
 
+    const auto &[needsMipGeneration, extent] = GetParam();
     ImageInfo info{};
     info.debugName = "generated_mips";
-    info.shape = {1, 8, 8, 1};
+    info.shape = {1, extent.width, extent.height, 1};
     info.format = format;
     info.targetFormat = format;
     info.isInput = true;
@@ -426,7 +428,7 @@ TEST_P(ImageAutomaticTiling, GeneratesMissingMipsWithAutomaticTiling) {
     info.mips = 4;
     Image image{info};
     auto memoryManager = std::make_shared<ResourceMemoryManager>();
-    image.setup(ctx, memoryManager, GetParam());
+    image.setup(ctx, memoryManager, needsMipGeneration);
     EXPECT_EQ(image.tiling(), vk::ImageTiling::eOptimal);
     image.allocateMemory(ctx);
     const auto selectedFeatures =
@@ -454,7 +456,9 @@ TEST_P(ImageAutomaticTiling, GeneratesMissingMipsWithAutomaticTiling) {
     EXPECT_EQ(downloadMipChain(ctx, image, *memoryManager), expected);
 }
 
-INSTANTIATE_TEST_SUITE_P(InitialOrLaterMipGeneration, ImageAutomaticTiling, testing::Bool());
+INSTANTIATE_TEST_SUITE_P(InitialOrLaterMipGeneration, ImageAutomaticTiling,
+                         testing::Combine(testing::Bool(),
+                                          testing::Values(vk::Extent2D{8, 8}, vk::Extent2D{1, 8}, vk::Extent2D{8, 1})));
 
 TEST(Scenario, GeneratesMissingMipsAfterZeroOrCompleteInitialization) {
     ScenarioOptions opts{};

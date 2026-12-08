@@ -623,8 +623,8 @@ void Image::uploadData(const Context &ctx, const void *data, size_t size, uint32
             cmdBuffer.blitImage2(vk::BlitImageInfo2(_image, vk::ImageLayout::eTransferSrcOptimal, _image,
                                                     vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear));
 
-            mipHeight = mipHeight / 2;
-            mipWidth = mipWidth / 2;
+            mipWidth = blit.dstOffsets[1].x;
+            mipHeight = blit.dstOffsets[1].y;
         }
 
         // Restore the last miplevel to transfer source

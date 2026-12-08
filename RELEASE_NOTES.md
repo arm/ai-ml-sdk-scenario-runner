@@ -43,6 +43,8 @@
 - Prefer the dependency checkout's Vulkan® headers on Darwin, including when
   workload-lib creates the header target, to avoid compiling out block-scaled
   tensor support when older installed headers take precedence.
+- Fixed mip generation from a base image when the width or height reaches one
+  texel before the final mip level.
 - Set the optical flow hint grid size only when a motion-vector hint is supplied.
 - Report the group ID, resource names and conflicting tilings when runtime alias
   tiling validation fails during setup.
