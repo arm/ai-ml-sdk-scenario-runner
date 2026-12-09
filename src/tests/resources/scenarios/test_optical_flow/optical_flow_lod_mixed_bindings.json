@@ -5,12 +5,25 @@
                 "width": 64,
                 "height": 64,
                 "grid_size": "4x4",
-                "performance_level": "medium",
+                "bindings": {
+                    "search_image": {"id": 0, "set": 0, "resource_ref": "input_search", "lod": 1},
+                    "template_image": {"id": 1, "set": 0, "resource_ref": "input_template", "lod": 1},
+                    "output_image": {"id": 2, "set": 0, "resource_ref": "flow_hint"},
+                    "output_cost": {"id": 4, "set": 0, "resource_ref": "output_cost"}
+                }
+            }
+        },
+        {
+            "dispatch_optical_flow": {
+                "width": 64,
+                "height": 64,
+                "grid_size": "4x4",
+                "performance_level": "slow",
                 "execution_flags": [
                     "input_unchanged"
                 ],
                 "mean_flow_l1_norm_hint": 2,
-                "implicit_barrier": true,
+                "implicit_barrier": false,
                 "bindings": {
                     "search_image": {
                         "id": 0,
@@ -32,12 +45,7 @@
                     "hint_motion_vectors": {
                         "id": 3,
                         "set": 0,
-                        "resource_ref": "input_hint_mv"
-                    },
-                    "output_cost": {
-                        "id": 4,
-                        "set": 0,
-                        "resource_ref": "output_cost"
+                        "resource_ref": "flow_hint"
                     }
                 }
             }
@@ -76,7 +84,7 @@
         },
         {
             "image": {
-                "uid": "input_hint_mv",
+                "uid": "flow_hint",
                 "dims": [
                     1,
                     16,
@@ -84,8 +92,7 @@
                     1
                 ],
                 "format": "VK_FORMAT_R16G16_SFLOAT",
-                "shader_access": "readonly",
-                "src": "input_mv.npy"
+                "shader_access": "readwrite"
             }
         },
         {

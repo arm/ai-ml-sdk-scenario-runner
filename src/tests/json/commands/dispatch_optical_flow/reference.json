@@ -20,6 +20,7 @@
                     "template_image": {
                         "id": 1,
                         "set": 0,
+                        "lod": 1,
                         "resource_ref": "input_template"
                     },
                     "output_image": {

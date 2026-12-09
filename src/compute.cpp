@@ -13,7 +13,6 @@
 #include "workload_execution.hpp"
 #include "workload_graph_diagnostics.hpp"
 
-#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -21,20 +20,6 @@
 namespace mlsdk::scenariorunner {
 
 namespace {
-
-void appendWorkloadMemoryUsage(MemoryProfilingData &data, const workloadlib::Session &session,
-                               workloadlib::ExecutableView executable, const ProfiledCommand &profile) {
-    if (executable.type() != workloadlib::ExecutableKind::Graph) {
-        return;
-    }
-    const auto executableIndex = executable.index();
-    uint64_t total = 0;
-    const auto count = session.dataGraphSessionMemoryCount(executableIndex);
-    for (uint32_t memoryIndex = 0; memoryIndex < count; ++memoryIndex) {
-        total += session.dataGraphSessionMemory(executableIndex, memoryIndex).size;
-    }
-    data.usages.push_back({profile.name, total});
-}
 
 // Keep in sync with the value defined in emulation-layer
 constexpr vk::DataGraphPipelinePropertyARM graphProfilingProperty =
@@ -283,19 +268,6 @@ void Compute::createPipeline(const PipelineCreateArguments &args, const ShaderIn
     (void)_pipelines.emplace_back(commonArgs, vertexShaderInfo, fragmentShaderInfo, colorAttachmentFormats);
 }
 
-void Compute::createPipeline(const PipelineCreateArguments &args, const DataManager &dataManager,
-                             const TypedBinding &inputSearch, const TypedBinding &inputTemplate,
-                             const TypedBinding &outputFlow, const std::optional<TypedBinding> &inputHintMV,
-                             const std::optional<TypedBinding> &outputCost,
-                             vk::DataGraphOpticalFlowPerformanceLevelARM performanceLevel,
-                             vk::DataGraphOpticalFlowGridSizeFlagsARM gridSize, uint32_t inputWidth,
-                             uint32_t inputHeight) {
-    const std::vector<TypedBinding> emptyBindings{};
-    const Pipeline::CommonArguments commonArgs{_ctx, args.debugName, emptyBindings, args.pipelineCache};
-    (void)_pipelines.emplace_back(commonArgs, dataManager, inputSearch, inputTemplate, outputFlow, inputHintMV,
-                                  outputCost, performanceLevel, gridSize, inputWidth, inputHeight);
-}
-
 void Compute::_registerPipelineFencedCommon(const DataManager &dataManager, const std::vector<TypedBinding> &bindings,
                                             const char *pushConstantData, size_t pushConstantSize) {
     const auto &pipeline = _pipelines.back();
@@ -323,10 +295,9 @@ void Compute::_registerPipelineFencedCommon(const DataManager &dataManager, cons
 
 void Compute::registerPipelineFenced(const DataManager &dataManager, const std::vector<TypedBinding> &bindings,
                                      const char *pushConstantData, size_t pushConstantSize, bool implicitBarriers,
-                                     const ComputeDispatch &computeDispatch,
-                                     std::optional<OpticalFlowDispatchInfo> opticalFlowDispatchInfo) {
+                                     const ComputeDispatch &computeDispatch) {
     _registerPipelineFencedCommon(dataManager, bindings, pushConstantData, pushConstantSize);
-    _addDispatch(computeDispatch, opticalFlowDispatchInfo);
+    _addDispatch(computeDispatch);
 
     if (implicitBarriers) {
         _addImplicitBarriers();
@@ -367,15 +338,10 @@ void Compute::_addPushConstants(const char *pushConstantData, const Pipeline &pi
     }
 }
 
-void Compute::_addDispatch(const ComputeDispatch &computeDispatch,
-                           const std::optional<OpticalFlowDispatchInfo> &dispatchInfo) {
+void Compute::_addDispatch(const ComputeDispatch &computeDispatch) {
     const auto &pipeline = _pipelines.back();
     if (pipeline.isDataGraphPipeline()) {
-        DataGraphDispatch dispatch{pipeline.session(), std::nullopt, pipeline.debugName()};
-        if (dispatchInfo.has_value()) {
-            dispatch.dispatchInfo = dispatchInfo;
-        }
-        _commands.emplace_back(dispatch);
+        _commands.emplace_back(DataGraphDispatch{_pipelines.size() - 1});
     } else {
         _commands.emplace_back(computeDispatch);
     }
@@ -578,19 +544,7 @@ void Compute::_createCmdBuffer() {
         } else if (std::holds_alternative<DataGraphDispatch>(cmd)) {
             mlsdk::logging::info("Dispatch graph");
             auto &typedCmd = std::get<DataGraphDispatch>(cmd);
-            if (typedCmd.dispatchInfo.has_value()) {
-                vk::DataGraphPipelineOpticalFlowDispatchInfoARM opticalFlowInfo{};
-                opticalFlowInfo.setFlags(typedCmd.dispatchInfo->opticalFlowFlags);
-                opticalFlowInfo.setMeanFlowL1NormHint(typedCmd.dispatchInfo->meanFlowL1NormHint);
-
-                vk::DataGraphPipelineDispatchInfoARM dispatchInfo{};
-                dispatchInfo.setFlags(vk::DataGraphPipelineDispatchFlagsARM{});
-                dispatchInfo.setPNext(&opticalFlowInfo);
-
-                _cmdBufferArray.back().dispatchDataGraphARM(typedCmd.session, &dispatchInfo);
-            } else {
-                _cmdBufferArray.back().dispatchDataGraphARM(typedCmd.session);
-            }
+            _cmdBufferArray.back().dispatchDataGraphARM(_pipelines.at(typedCmd.pipelineIndex).session());
         } else if (std::holds_alternative<GraphicsDispatch>(cmd)) {
             mlsdk::logging::info("Dispatch graphics");
             auto &typedCmd = std::get<GraphicsDispatch>(cmd);
@@ -788,7 +742,7 @@ RuntimeProfilingData Compute::getRuntimeProfilingData() const {
             profilingData.commands.insert(profilingData.commands.end(), profiles.begin(), profiles.end());
         } else if (std::holds_alternative<DataGraphDispatch>(command)) {
             const auto &dispatch = std::get<DataGraphDispatch>(command);
-            profilingData.commands.push_back({"DataGraphDispatch", dispatch.profileName});
+            profilingData.commands.push_back({"DataGraphDispatch", _pipelines.at(dispatch.pipelineIndex).debugName()});
         } else if (std::holds_alternative<GraphicsDispatch>(command)) {
             const auto &dispatch = std::get<GraphicsDispatch>(command);
             profilingData.commands.push_back({"GraphicsDispatch", dispatch.profileName});
@@ -799,52 +753,40 @@ RuntimeProfilingData Compute::getRuntimeProfilingData() const {
 
 template <typename LegacyCallback, typename WorkloadCallback>
 void Compute::_forEachGraphPipeline(LegacyCallback legacy, WorkloadCallback workload) const {
-    const auto visitWorkload = [&](const WorkloadExecution &execution) {
+    const auto visitWorkload = [&](const auto &dispatch) {
+        const auto &execution = *dispatch.execution;
         for (const auto executable : execution.workload().executables()) {
             if (executable.type() == workloadlib::ExecutableKind::Graph) {
-                workload(execution, executable.index());
+                const auto index = executable.index();
+                workload(execution.session(), index, dispatch.nameForExecutable(index));
             }
         }
     };
     for (const auto &command : _commands) {
         if (const auto *nativeDispatch = std::get_if<DataGraphDispatch>(&command)) {
-            const auto pipeline = std::find_if(_pipelines.begin(), _pipelines.end(), [&](const auto &entry) {
-                return entry.isDataGraphPipeline() && entry.session() == nativeDispatch->session;
-            });
-            if (pipeline != _pipelines.end()) {
-                legacy(*pipeline);
-            }
+            legacy(_pipelines.at(nativeDispatch->pipelineIndex));
         } else if (const auto *workloadDispatch = std::get_if<WorkloadDispatch>(&command)) {
-            visitWorkload(*workloadDispatch->execution);
+            visitWorkload(*workloadDispatch);
         } else if (const auto *vgfDispatch = std::get_if<VgfDispatch>(&command)) {
-            visitWorkload(*vgfDispatch->execution);
+            visitWorkload(*vgfDispatch);
         }
     }
 }
 
 MemoryProfilingData Compute::getMemoryProfilingData() const {
     MemoryProfilingData profilingData;
-    for (const auto &pipeline : _pipelines) {
-        if (pipeline.isDataGraphPipeline()) {
+    _forEachGraphPipeline(
+        [&](const Pipeline &pipeline) {
             profilingData.usages.push_back({pipeline.debugName(), pipeline.getDataGraphPipelineMemoryRequirement()});
-        }
-    }
-
-    for (const auto &command : _commands) {
-        if (const auto *dispatch = std::get_if<WorkloadDispatch>(&command)) {
-            const auto &execution = *(dispatch->execution);
-            const auto &session = execution.session();
-            for (const auto executable : execution.workload().executables()) {
-                appendWorkloadMemoryUsage(profilingData, session, executable, dispatch->profile);
+        },
+        [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &name) {
+            uint64_t total = 0;
+            const auto count = session.dataGraphSessionMemoryCount(executableIndex);
+            for (uint32_t memoryIndex = 0; memoryIndex < count; ++memoryIndex) {
+                total += session.dataGraphSessionMemory(executableIndex, memoryIndex).size;
             }
-        } else if (const auto *vgf = std::get_if<VgfDispatch>(&command)) {
-            const auto &execution = *(vgf->execution);
-            const auto &session = execution.session();
-            for (const auto executable : execution.workload().executables()) {
-                appendWorkloadMemoryUsage(profilingData, session, executable, vgf->profiles.at(executable.index()));
-            }
-        }
-    }
+            profilingData.usages.push_back({name, total});
+        });
     return profilingData;
 }
 
@@ -865,10 +807,10 @@ void Compute::dumpNeuralDebugDatabase(const std::filesystem::path &neuralDebugDa
                 mlsdk::logging::info("Graph debug database stored");
             }
         },
-        [&](const WorkloadExecution &execution, uint32_t executableIndex) {
+        [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
             const auto path = neuralDebugDatabaseDumpDir /
                               ("Graph_Pipeline_" + std::to_string(graphPipelineIdx) + "_Debug_Database.bin");
-            if (dumpWorkloadGraphDebugDatabase(execution.session(), executableIndex, path)) {
+            if (dumpWorkloadGraphDebugDatabase(session, executableIndex, path)) {
                 ++graphPipelineIdx;
             }
         });
@@ -911,11 +853,11 @@ void Compute::dumpNeuralStatistics(const std::filesystem::path &neuralStatistics
                 mlsdk::logging::info("Neural statistics saved to \"" + statisticsFileName + "\"");
             }
         },
-        [&](const WorkloadExecution &execution, uint32_t executableIndex) {
+        [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
             const char mode = neuralStatisticsMode == vk::NeuralAcceleratorStatisticsModeARM::eStatistics0 ? '0' : '1';
             const auto path = neuralStatisticsDumpDir /
                               ("Graph_Pipeline_" + std::to_string(graphPipelineIdx) + "_Statistics_" + mode + ".bin");
-            if (dumpWorkloadGraphStatistics(execution.session(), executableIndex, _ctx.device(), path)) {
+            if (dumpWorkloadGraphStatistics(session, executableIndex, _ctx.device(), path)) {
                 ++graphPipelineIdx;
             }
         });
@@ -960,8 +902,8 @@ void Compute::dumpGraphProfilingData(const std::filesystem::path &graphProfiling
                 logging::info("Graph profiling data saved to \"" + fileName + "\"");
             }
         },
-        [&](const WorkloadExecution &execution, uint32_t executableIndex) {
-            dumpWorkloadGraphProfiling(execution.session(), executableIndex, graphProfilingDumpDir, graphPipelineIdx++);
+        [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
+            dumpWorkloadGraphProfiling(session, executableIndex, graphProfilingDumpDir, graphPipelineIdx++);
         });
 }
 
@@ -989,9 +931,8 @@ void Compute::sessionRAMsDump(const std::filesystem::path &sessionRAMsDumpDir) c
                 mlsdk::logging::info("Session RAM dump stored");
             }
         },
-        [&](const WorkloadExecution &execution, uint32_t executableIndex) {
-            dumpWorkloadGraphSessionRAMs(execution.session(), executableIndex, _ctx.device(), sessionRAMsDumpDir,
-                                         graphPipelineIdx);
+        [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
+            dumpWorkloadGraphSessionRAMs(session, executableIndex, _ctx.device(), sessionRAMsDumpDir, graphPipelineIdx);
         });
 }
 

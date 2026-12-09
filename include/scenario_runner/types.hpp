@@ -239,7 +239,7 @@ struct TypedBinding {
     uint32_t id{};
     /// Buffer, image, or tensor bound to the descriptor.
     MemoryResourceId resource;
-    /// Image mip level to bind; omitting it binds the full mip chain.
+    /// Image mip level to bind. Defaults to mip zero for optical flow and the full mip chain for shader bindings.
     std::optional<uint32_t> lod;
     /// Descriptor type used for this binding.
     vk::DescriptorType vkDescriptorType{};

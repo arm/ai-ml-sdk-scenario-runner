@@ -61,6 +61,10 @@ target_compile_definitions(ScenarioRunnerTests PRIVATE
 target_compile_options(ScenarioRunnerTests PRIVATE ${ML_SDK_SCENARIO_RUNNER_COMPILE_OPTIONS})
 scenario_runner_enable_coverage(ScenarioRunnerTests)
 
+if(NOT APPLE)
+  target_sources(ScenarioRunnerTests PRIVATE workload_optical_flow_tests.cpp)
+endif()
+
 if(SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT)
   target_sources(ScenarioRunnerTests PRIVATE hlsl_compiler_tests.cpp)
 endif()

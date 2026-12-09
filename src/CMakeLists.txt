@@ -25,7 +25,6 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     iresource.cpp
     json_reader.cpp
     logging.cpp
-    optical_flow_utils.cpp
     pipeline.cpp
     pipeline_cache.cpp
     png_reader.cpp
@@ -50,6 +49,7 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     workload_data_graph.cpp
     workload_execution.cpp
     workload_graph_diagnostics.cpp
+    workload_optical_flow.cpp
     workload_runtime.cpp
 )
 if(SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT)

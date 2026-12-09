@@ -693,18 +693,20 @@ See the `Vulkan® optical-flow specification
   }
 
   image_binding: {
-      id: int, // descriptor id in the set
-      set: int, // descriptor set id
+      id: int, // scenario binding index
+      set: int, // scenario set index
       resource_ref: string, // named reference to the image resource to bind
-      lod: int // Optional. Select an image mip level.
+      lod: int(default=0) // mip level for this optical-flow image
   }
 
 ``width``, ``height``, ``grid_size``, and ``bindings`` are required.
 Within ``bindings``, ``search_image``, ``template_image``, and ``output_image``
 are required. Optional ``execution_flags`` values must be unique.
 
-``image_binding`` follows the shared binding rules for ``set``, ``id``,
-``resource_ref`` and optional ``lod``. Other fields, including
+The key under ``bindings`` determines the image's optical-flow role.
+``set`` and ``id`` are required by the shared binding schema and do not select
+Vulkan® descriptor locations for this command. ``resource_ref`` identifies the
+image and ``lod`` selects its mip level (default 0). Other fields, including
 ``descriptor_type``, are not allowed.
 
 pipeline_barrier

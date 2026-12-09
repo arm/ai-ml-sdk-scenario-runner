@@ -4,7 +4,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 import json
-import re
 import subprocess
 import sys
 
@@ -32,7 +31,7 @@ def _assert_outputs(resources_helper):
 @pytest.mark.skipif(
     sys.platform == "darwin", reason="Optical flow is not supported on Darwin"
 )
-def test_optical_flow_png(sdk_tools, resources_helper, numpy_helper, capfd, request):
+def test_optical_flow_png(sdk_tools, resources_helper, numpy_helper, request):
     width, height = 64, 64
     out_w, out_h = 16, 16
 
@@ -47,25 +46,16 @@ def test_optical_flow_png(sdk_tools, resources_helper, numpy_helper, capfd, requ
     _generate_hint_motion_vectors(numpy_helper, out_h, out_w)
 
     profiling_path = resources_helper.get_testenv_path("profiling.json")
-    capfd.readouterr()
     sdk_tools.run_scenario(
         "test_optical_flow/optical_flow_png.json",
-        options=["--log-level", "info", "--profiling-dump-path", profiling_path],
+        options=["--profiling-dump-path", profiling_path],
     )
-    captured = capfd.readouterr()
-    allocation_sizes = [
-        int(size)
-        for size in re.findall(
-            r"Datagraph pipeline session memory requirement: (\d+)", captured.out
-        )
-    ]
-    if request.config.getoption("--emulation-layer"):
-        # Emulation exposes transient and cache allocations for optical flow.
-        assert sum(size > 0 for size in allocation_sizes) >= 2
     profiling_data = json.loads(profiling_path.read_text(encoding="utf-8"))
     memory_usages = profiling_data["Memory Usage"]
     assert len(memory_usages) == 1
-    assert memory_usages[0]["Session memory [bytes]"] == sum(allocation_sizes)
+    assert memory_usages[0]["Command name"] == "dispatch_optical_flow"
+    if request.config.getoption("--emulation-layer"):
+        assert memory_usages[0]["Session memory [bytes]"] > 0
     _assert_outputs(resources_helper)
 
 
@@ -82,7 +72,19 @@ def test_optical_flow_template_to_search_vectors(
     sdk_tools.generate_png_file(128, 128, "input_template.png", template.tobytes())
     sdk_tools.generate_png_file(128, 128, "input_search.png", search.tobytes())
 
-    sdk_tools.run_scenario("test_optical_flow/optical_flow_direction.json")
+    profiling_path = resources_helper.get_testenv_path("profiling.json")
+    sdk_tools.run_scenario(
+        "test_optical_flow/optical_flow_direction.json",
+        options=["--repeat=2", "--profiling-dump-path", profiling_path],
+    )
+    timestamps = json.loads(profiling_path.read_text(encoding="utf-8"))["Timestamps"]
+    assert [
+        (entry["Iteration"], entry["Command type"], entry["Command name"])
+        for entry in timestamps
+    ] == [
+        (1, "DataGraphDispatch", "dispatch_optical_flow"),
+        (2, "DataGraphDispatch", "dispatch_optical_flow"),
+    ]
     output = resources_helper.get_testenv_path("output_flow.dds")
     converted = sdk_tools.convert_dds_to_npy(output, "output_flow.npy", 2)
     flow = numpy_helper.load(converted, np.float16).reshape(32, 32, 2)
@@ -158,6 +160,15 @@ def test_optical_flow_search_image_lod_invalid(sdk_tools, numpy_helper):
 @pytest.mark.parametrize(
     ("uid", "change", "problem"),
     [
+        pytest.param(
+            "input_hint_mv",
+            {"format": "VK_FORMAT_R16_UINT"},
+            "format",
+            id="hint_format",
+        ),
+        pytest.param(
+            "output_flow", {"shader_access": "readonly"}, "usage", id="output_access"
+        ),
         pytest.param(
             "input_search",
             {"dims": [1, 64, 64, 2]},
@@ -249,9 +260,8 @@ def test_optical_flow_lod_all_bindings(sdk_tools, resources_helper, numpy_helper
 @pytest.mark.skipif(
     sys.platform == "darwin", reason="Optical flow is not supported on Darwin"
 )
-def test_optical_flow_lod_mixed_bindings(sdk_tools, resources_helper, numpy_helper):
+def test_optical_flow_lod_mixed_bindings(sdk_tools, resources_helper):
     width, height = 128, 128
-    out_w, out_h = 16, 16
 
     sdk_tools.generate_dds_file(
         height,
@@ -269,8 +279,6 @@ def test_optical_flow_lod_mixed_bindings(sdk_tools, resources_helper, numpy_help
         "DXGI_FORMAT_R8G8B8A8_UNORM",
         "input_template.DDS",
     )
-
-    _generate_hint_motion_vectors(numpy_helper, out_h, out_w)
 
     sdk_tools.run_scenario("test_optical_flow/optical_flow_lod_mixed_bindings.json")
     _assert_outputs(resources_helper)
