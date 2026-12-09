@@ -502,7 +502,7 @@ class TestInMemoryProfiling:
     # This test verifies that:
     # - A Python-built in-memory scenario writes a profiling data file.
     # - GPU and CPU reports retain command names, categories, units and iterations.
-    # - A later run replaces the GPU report without retaining earlier iterations.
+    # - A later run preserves setup counters and replaces CPU and GPU execution timings.
     def test_builder_dumps_profiling_for_in_memory_dispatches(
         self, tmp_path, glsl_compiler
     ):
@@ -559,15 +559,16 @@ class TestInMemoryProfiling:
         ] * 2
         assert counters["Run Scenario"]["unit"] == "microseconds"
         execution = counters["Run Scenario"]["counters"]
+        operations = (
+            "Reset Query Pool",
+            "Creating Command Buffer",
+            "Submit Commands",
+            "Wait for Fence",
+        )
         assert [counter["name"] for counter in execution] == [
             f"{operation}. Iteration: {iteration}"
             for iteration in range(1, 4)
-            for operation in (
-                "Reset Query Pool",
-                "Creating Command Buffer",
-                "Submit Commands",
-                "Wait for Fence",
-            )
+            for operation in operations
         ]
         assert all(counter["unit"] == "microseconds" for counter in setup + execution)
 
@@ -585,6 +586,20 @@ class TestInMemoryProfiling:
             "increment_second",
         ]
         assert [timestamp["Iteration"] for timestamp in timestamps] == [1, 1]
+
+        counters = json.loads(counters_path.read_text())
+        assert counters["Pipeline Setup"]["counters"] == setup
+        execution = counters["Run Scenario"]["counters"]
+        assert [counter["name"] for counter in execution] == [
+            f"{operation}. Iteration: 1" for operation in operations
+        ]
+        results = counters["Save Results"]["counters"]
+        assert [counter["name"] for counter in results] == ["Save Resources"]
+        for category in ("Pipeline Setup", "Run Scenario", "Save Results"):
+            stats = counters[category]
+            assert stats["total time"] == sum(
+                counter["value"] for counter in stats["counters"]
+            )
 
     # This test verifies that:
     # - Profiling includes dispatches created through VGF external bindings.

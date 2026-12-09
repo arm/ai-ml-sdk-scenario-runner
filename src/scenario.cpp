@@ -34,6 +34,7 @@
 #include "workload_runtime.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -126,6 +127,7 @@ class ScenarioImpl final : public Scenario {
     std::shared_ptr<WorkloadRuntime> _workloadRuntime;
     Compute _compute;
     std::vector<PerformanceCounter> _perfCounters;
+    std::ptrdiff_t _setupCounterCount{};
     GroupManager _groupManager;
     std::unique_ptr<FrameCapturer> _frameCapturer;
     bool _hasRun{false};
@@ -328,6 +330,7 @@ ScenarioImpl::ScenarioImpl(const ScenarioOptions &opts, detail::ScenarioBuildDat
     auto resolvedBindings = setupResources();
     initializeResourceData();
     setupRuntimeCommands(resolvedBindings);
+    _setupCounterCount = _perfCounters.end() - _perfCounters.begin();
 }
 
 BufferId ScenarioImpl::getBufferId(std::string_view uid) const {
@@ -407,6 +410,7 @@ void ScenarioImpl::run(int repeatCount, bool dryRun) {
                                     std::to_string(repeatCount) + ".");
     }
 
+    _perfCounters.erase(_perfCounters.begin() + _setupCounterCount, _perfCounters.end());
     for (int iteration = 0; iteration < repeatCount; ++iteration) {
         mlsdk::logging::debug("Iteration: " + std::to_string(iteration));
         runIteration(iteration, repeatCount, dryRun);
