@@ -9,6 +9,7 @@
 #include "utils.hpp"
 #include "vulkan_debug_utils.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -28,26 +29,22 @@ void requireFormatFeatures(vk::FormatFeatureFlags supported, vk::FormatFeatureFl
     }
 }
 
-uint32_t getFormatMaxMipLevels(const Context &ctx, vk::Format format, vk::ImageTiling tiling,
-                               vk::ImageUsageFlags usageFlags) {
-    try {
-        const auto formatProps =
-            ctx.physicalDevice().getImageFormatProperties(format, vk::ImageType::e2D, tiling, usageFlags, {});
-        return formatProps.maxMipLevels;
-    } catch (const vk::FormatNotSupportedError &) {
-        // Format is not supported, return 0 to disallow image creation
-        return 0;
+vk::ImageAspectFlags getImageAspectMaskForVkFormat(vk::Format format) {
+    if (format == vk::Format::eD32Sfloat) {
+        return vk::ImageAspectFlagBits::eDepth;
     }
+
+    return vk::ImageAspectFlagBits::eColor;
 }
 
-std::optional<vk::ImageTiling> selectTiling(const Context &ctx, vk::Format format,
-                                            const vk::FormatProperties &formatProperties,
+template <typename MaxMipLevels>
+std::optional<vk::ImageTiling> selectTiling(const vk::FormatProperties &formatProperties,
                                             vk::FormatFeatureFlags required, uint32_t mipLevels,
-                                            vk::ImageUsageFlags usageFlags) {
+                                            MaxMipLevels maxMipLevels) {
     for (const auto tiling : {vk::ImageTiling::eOptimal, vk::ImageTiling::eLinear}) {
         const auto supported = tiling == vk::ImageTiling::eLinear ? formatProperties.linearTilingFeatures
                                                                   : formatProperties.optimalTilingFeatures;
-        if ((supported & required) == required && mipLevels <= getFormatMaxMipLevels(ctx, format, tiling, usageFlags)) {
+        if ((supported & required) == required && mipLevels <= maxMipLevels(tiling)) {
             return tiling;
         }
     }
@@ -143,6 +140,25 @@ Image::Image(const ImageInfo &imageInfo) : _imageInfo(imageInfo) {}
 
 Image::Image(ImageInfo &&imageInfo) : _imageInfo(std::move(imageInfo)) {}
 
+vk::ImageCreateInfo Image::createInfoFor(vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::Extent3D extent) const {
+    if (_memoryManager->isTensorAliased() && tiling != vk::ImageTiling::eLinear) {
+        usage |= vk::ImageUsageFlagBits::eTensorAliasingARM;
+    }
+    const auto flags = _memoryManager->isShared() ? vk::ImageCreateFlagBits::eAlias : vk::ImageCreateFlags{};
+    return {flags,
+            vk::ImageType::e2D,
+            _dataType,
+            extent,
+            _imageInfo.mips,
+            /*arrayLayers=*/1,
+            vk::SampleCountFlagBits::e1,
+            tiling,
+            usage,
+            vk::SharingMode::eExclusive,
+            /*queueFamilyIndices=*/{},
+            vk::ImageLayout::eUndefined};
+}
+
 void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> memoryManager, bool generateMipmaps) {
     _memoryManager = std::move(memoryManager);
 
@@ -150,18 +166,15 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
     if (_imageInfo.mips == 0) {
         throw std::runtime_error("Number of mips cannot be 0");
     }
-    if (_imageInfo.mips >
-        static_cast<uint32_t>(std::floor(std::log2(
-            std::max(static_cast<uint32_t>(_imageInfo.shape[1]), static_cast<uint32_t>(_imageInfo.shape[2]))))) +
-            1) {
+    const auto extent = mipExtent(0);
+    const auto maxDimension = std::max(extent.width, extent.height);
+    if (maxDimension == 0 || _imageInfo.mips > static_cast<uint32_t>(std::floor(std::log2(maxDimension))) + 1) {
         throw std::runtime_error("Number of mips exceeds maximum number allowed for the image size");
     }
     if (_memoryManager->isShared() && _imageInfo.mips > 1) {
         throw std::runtime_error("A mipped image cannot be aliased");
     }
 
-    const vk::Extent3D extent(static_cast<uint32_t>(_imageInfo.shape[1]), static_cast<uint32_t>(_imageInfo.shape[2]),
-                              static_cast<uint32_t>(_imageInfo.shape[3]));
     vk::ImageUsageFlags usageFlags = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
 
     vk::FormatFeatureFlags requiredFormatFlags;
@@ -187,6 +200,22 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
     // Force D32S8 to D32 because of limited tiling support for stencil formats.
     _dataType = (_imageInfo.format == vk::Format::eD32SfloatS8Uint) ? vk::Format::eD32Sfloat : _imageInfo.format;
 
+    const auto maxMipLevels = [&](vk::ImageTiling tiling) -> uint32_t {
+        const auto image = createInfoFor(tiling, usageFlags, extent);
+        const vk::PhysicalDeviceImageFormatInfo2 query(image.format, image.imageType, image.tiling, image.usage,
+                                                       image.flags, image.pNext);
+        try {
+            const auto limits = ctx.physicalDevice().getImageFormatProperties2(query).imageFormatProperties;
+            if (extent.width > limits.maxExtent.width || extent.height > limits.maxExtent.height ||
+                extent.depth > limits.maxExtent.depth) {
+                return 0;
+            }
+            return limits.maxMipLevels;
+        } catch (const vk::FormatNotSupportedError &) {
+            return 0;
+        }
+    };
+
     auto featProps = ctx.physicalDevice().getFormatProperties(_dataType);
 
     const auto requestedTiling = _imageInfo.tiling.value_or(Tiling::Unknown);
@@ -198,49 +227,34 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
         const auto *operation = generateMipmaps ? "initialize with mip generation" : "create image";
         requireFormatFeatures(supportedFeatures, requiredFormatFlags, _imageInfo.debugName, _dataType, _tiling,
                               operation);
-        if (_tiling == vk::ImageTiling::eOptimal) {
-            if (_memoryManager->isShared()) {
-                mlsdk::logging::info("Allowing OPTIMAL tiling with aliasing for image");
-            }
+        if (_imageInfo.mips > maxMipLevels(_tiling)) {
+            throw std::runtime_error("Image '" + debugName() + "' (" + vk::to_string(_tiling) +
+                                     " tiling): the extent or mip level provided is not supported");
+        }
+        if (_tiling == vk::ImageTiling::eOptimal && _memoryManager->isShared()) {
+            mlsdk::logging::info("Allowing OPTIMAL tiling with aliasing for image");
         }
     } else {
         // Preserve support for later partial uploads whenever a suitable tiling exists.
         const auto preferredFormatFlags =
             _imageInfo.mips > 1 ? requiredFormatFlags | mipGenerationFeatures : requiredFormatFlags;
-        auto selectedTiling =
-            selectTiling(ctx, _dataType, featProps, preferredFormatFlags, _imageInfo.mips, usageFlags);
-        if (!selectedTiling) {
-            selectedTiling = selectTiling(ctx, _dataType, featProps, requiredFormatFlags, _imageInfo.mips, usageFlags);
+        auto selectedTiling = selectTiling(featProps, preferredFormatFlags, _imageInfo.mips, maxMipLevels);
+        if (!selectedTiling && preferredFormatFlags != requiredFormatFlags) {
+            selectedTiling = selectTiling(featProps, requiredFormatFlags, _imageInfo.mips, maxMipLevels);
         }
         if (!selectedTiling) {
             throw std::runtime_error(
                 "No supported tiling for image '" + _imageInfo.debugName + "' (" + vk::to_string(_dataType) +
-                "): requested " + std::to_string(_imageInfo.mips) + " mip levels; maximum supported for Linear " +
-                std::to_string(getFormatMaxMipLevels(ctx, _dataType, vk::ImageTiling::eLinear, usageFlags)) +
-                ", Optimal " +
-                std::to_string(getFormatMaxMipLevels(ctx, _dataType, vk::ImageTiling::eOptimal, usageFlags)) +
-                "; missing format features for Linear " +
+                "): requested " + std::to_string(_imageInfo.mips) + " mip levels at this extent; maximum for Linear " +
+                std::to_string(maxMipLevels(vk::ImageTiling::eLinear)) + ", Optimal " +
+                std::to_string(maxMipLevels(vk::ImageTiling::eOptimal)) + "; missing format features for Linear " +
                 vk::to_string(requiredFormatFlags & ~featProps.linearTilingFeatures) + ", Optimal " +
                 vk::to_string(requiredFormatFlags & ~featProps.optimalTilingFeatures));
         }
         _tiling = *selectedTiling;
     }
 
-    if (_imageInfo.mips > getFormatMaxMipLevels(ctx, _dataType, _tiling, usageFlags)) {
-        throw std::runtime_error("The mip level provided is not supported for " + _imageInfo.debugName);
-    }
-
-    if (_memoryManager->isTensorAliased() && _tiling != vk::ImageTiling::eLinear) {
-        usageFlags |= vk::ImageUsageFlagBits::eTensorAliasingARM;
-    }
-
-    const vk::ImageCreateFlags createFlags =
-        _memoryManager->isShared() ? vk::ImageCreateFlagBits::eAlias : vk::ImageCreateFlags{};
-    const vk::ImageCreateInfo imageCreateInfo(createFlags, vk::ImageType::e2D, _dataType, extent,
-                                              /*mipLevels=*/_imageInfo.mips,
-                                              /*arrayLayers=*/1, vk::SampleCountFlagBits::e1, _tiling, usageFlags,
-                                              vk::SharingMode::eExclusive, /*queueFamilyIndices=*/{},
-                                              /*initialLayout=*/vk::ImageLayout::eUndefined);
+    const auto imageCreateInfo = createInfoFor(_tiling, usageFlags, extent);
     _image = vk::raii::Image(ctx.device(), imageCreateInfo);
 
     trySetVkRaiiObjectDebugName(ctx, _image, _imageInfo.debugName);
@@ -298,21 +312,28 @@ void Image::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> mem
 
 vk::Image Image::image() const { return *_image; }
 
-vk::ImageView Image::imageView() const { return *_imageView; }
-
-vk::ImageView Image::imageView(uint32_t lod) const {
-    if (lod > _imageInfo.mips - 1) {
-        std::stringstream errorMessage;
-        errorMessage << "Requested level of details for the Image is greater than configured mipmaps. ";
-        errorMessage << "MipMaps configured: " << _imageInfo.mips << ", lod index requested: " << lod;
-        throw std::runtime_error(errorMessage.str());
+void Image::validateMipLevel(uint32_t mip) const {
+    if (mip >= _imageInfo.mips) {
+        throw std::runtime_error("Image '" + debugName() + "' mip level " + std::to_string(mip) +
+                                 " is out of range (mip count: " + std::to_string(_imageInfo.mips) + ")");
     }
+}
 
-    if (_imageViewMips.empty()) {
-        return *_imageView;
+vk::ImageView Image::imageView(std::optional<uint32_t> lod) const {
+    if (lod) {
+        validateMipLevel(*lod);
+        if (_imageInfo.mips > 1) {
+            return *_imageViewMips.at(*lod);
+        }
     }
+    return *_imageView;
+}
 
-    return *_imageViewMips[lod];
+vk::ImageSubresourceRange Image::viewRange(std::optional<uint32_t> lod) const {
+    if (lod) {
+        validateMipLevel(*lod);
+    }
+    return {getImageAspectMaskForVkFormat(dataType()), lod.value_or(0), lod ? 1u : _imageInfo.mips, 0, 1};
 }
 
 vk::Sampler Image::sampler() const { return *_sampler; }
@@ -342,6 +363,13 @@ uint64_t Image::mipChainDataSize(uint32_t mipLevels) const {
 vk::Format Image::dataType() const { return _dataType; }
 
 const std::vector<int64_t> &Image::shape() const { return _imageInfo.shape; }
+
+vk::Extent3D Image::mipExtent(uint32_t mip) const {
+    validateMipLevel(mip);
+    return {calculateMipDimension(static_cast<uint32_t>(_imageInfo.shape.at(1)), mip),
+            calculateMipDimension(static_cast<uint32_t>(_imageInfo.shape.at(2)), mip),
+            calculateMipDimension(static_cast<uint32_t>(_imageInfo.shape.at(3)), mip)};
+}
 
 vk::ImageTiling Image::tiling() const { return _tiling; }
 
@@ -411,12 +439,7 @@ void Image::allocateMemory(const Context &ctx) {
     const vk::BindImageMemoryInfo bindInfo(*_image, *_memoryManager->getDeviceMemory(), _imageInfo.memoryOffset);
     ctx.device().bindImageMemory2(vk::ArrayProxy<vk::BindImageMemoryInfo>(bindInfo));
 
-    const vk::ImageAspectFlags aspectMask = getImageAspectMaskForVkFormat(_dataType);
-    const vk::ImageSubresourceRange subRange(aspectMask, /* baseMipLevel_ */ 0,
-                                             /* levelCount_ */ _imageInfo.mips, /* baseArrayLayer_ */ 0,
-                                             /* layerCount_ */ 1);
-    const vk::ImageViewCreateInfo imageViewCreateInfo(vk::ImageViewCreateFlags(), *_image, vk::ImageViewType::e2D,
-                                                      _dataType, vk::ComponentMapping(), subRange);
+    vk::ImageViewCreateInfo imageViewCreateInfo({}, *_image, vk::ImageViewType::e2D, _dataType, {}, viewRange());
 
     _imageView = vk::raii::ImageView(ctx.device(), imageViewCreateInfo);
 
@@ -425,19 +448,9 @@ void Image::allocateMemory(const Context &ctx) {
     // Create image view for each lod
     if (_imageInfo.mips > 1) {
         for (uint32_t m = 0; m < _imageInfo.mips; m++) {
-            const vk::ImageSubresourceRange mipMapSubRange(aspectMask,
-                                                           /* baseMipLevel_ */ m,
-                                                           /* levelCount_ */ 1, /* baseArrayLayer_ */ 0,
-                                                           /* layerCount_ */ 1);
-
-            const vk::ImageViewCreateInfo mipMapViewCreateInfo(vk::ImageViewCreateFlags(), *_image,
-                                                               vk::ImageViewType::e2D, _dataType,
-                                                               vk::ComponentMapping(), mipMapSubRange);
-
-            auto imageViewMip = vk::raii::ImageView(ctx.device(), mipMapViewCreateInfo);
-            trySetVkRaiiObjectDebugName(ctx, _imageView,
-                                        _imageInfo.debugName + " view (mip " + std::to_string(m) + ")");
-            _imageViewMips.emplace_back(std::move(imageViewMip));
+            imageViewCreateInfo.setSubresourceRange(viewRange(m));
+            const auto &view = _imageViewMips.emplace_back(ctx.device(), imageViewCreateInfo);
+            trySetVkRaiiObjectDebugName(ctx, view, _imageInfo.debugName + " view (mip " + std::to_string(m) + ")");
         }
     }
 }

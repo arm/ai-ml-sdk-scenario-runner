@@ -95,7 +95,7 @@ ImageData loadImageData(const ImageDesc &desc, const ImageInfo &info) {
     vk::Format fileFormat = vk::Format::eUndefined;
     uint32_t mipLevels = 1;
     if (desc.src.has_value()) {
-        auto result = loadData(desc.src.value(), dataType, ImageLoadOptions{desc.dims[2], desc.dims[1]});
+        auto result = loadData(desc.src.value(), dataType, ImageLoadOptions{desc.dims.at(2), desc.dims.at(1)});
         data = std::move(result.data);
         fileFormat = result.initialFormat;
         mipLevels = result.mipLevels;

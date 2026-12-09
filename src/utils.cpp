@@ -244,14 +244,6 @@ vk::Format getVkFormatFromString(const std::string &format) {
     throw std::runtime_error("Unknown VkFormat: " + format);
 }
 
-vk::ImageAspectFlags getImageAspectMaskForVkFormat(vk::Format format) {
-    if (format == vk::Format::eD32Sfloat) {
-        return vk::ImageAspectFlagBits::eDepth;
-    }
-
-    return vk::ImageAspectFlagBits::eColor;
-}
-
 vgfutils::numpy::DType getDTypeFromVkFormat(vk::Format format) {
     rejectUnsupportedMXFPFormats(format);
     if (numComponentsFromVkFormat(format) != 1) {

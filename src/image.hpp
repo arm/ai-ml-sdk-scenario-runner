@@ -12,6 +12,7 @@
 #include "vulkan_memory_manager.hpp"
 
 #include <cstddef>
+#include <optional>
 
 namespace mlsdk::scenariorunner {
 
@@ -36,11 +37,9 @@ class Image {
     /// \return The underlying Vulkan® image
     vk::Image image() const;
 
-    /// \brief Image view accessor
-    /// \return The underlying Vulkan® image view
-    vk::ImageView imageView() const;
-
-    vk::ImageView imageView(uint32_t lod) const;
+    /// The full-chain view by default, or the view for a single mip level.
+    vk::ImageView imageView(std::optional<uint32_t> lod = std::nullopt) const;
+    vk::ImageSubresourceRange viewRange(std::optional<uint32_t> lod = std::nullopt) const;
 
     /// \brief Image sampler accessor
     /// \return The underlying Vulkan® image sampler
@@ -78,6 +77,7 @@ class Image {
     vk::ImageLayout getDispatchLayout() const;
 
     vk::ImageTiling tiling() const;
+    vk::Extent3D mipExtent(uint32_t mip) const;
 
     const std::string &debugName() const;
     const ImageInfo &getInfo() const { return _imageInfo; }
@@ -86,6 +86,8 @@ class Image {
     uint64_t dataSize() const;
 
   private:
+    vk::ImageCreateInfo createInfoFor(vk::ImageTiling tiling, vk::ImageUsageFlags usage, vk::Extent3D extent) const;
+    void validateMipLevel(uint32_t mip) const;
     uint64_t baseDataSize() const;
     uint64_t mipChainDataSize(uint32_t mipLevels) const;
     void uploadData(const Context &ctx, const void *data, size_t size, uint32_t mipLevels);

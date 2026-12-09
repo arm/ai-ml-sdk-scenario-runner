@@ -34,6 +34,11 @@ class WorkloadBindings {
               workloadlib::BoundMemoryInfo memory = {},
               std::optional<vk::ImageLayout> imageEntryLayout = std::nullopt) const;
 
+    /// Bind an existing view using the workload's image and sampler requirements.
+    static void bindImage(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource, const Image &image,
+                          std::optional<uint32_t> lod, workloadlib::BoundMemoryInfo memory = {},
+                          std::optional<vk::ImageLayout> imageEntryLayout = std::nullopt);
+
   private:
     const DataManager &_resources;
 };
