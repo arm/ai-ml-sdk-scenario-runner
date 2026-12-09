@@ -350,14 +350,13 @@ TEST(JsonParser, VgfInvalidSpecializationConstantsMapType) {
     ASSERT_THROW(MakeFromJSON<VgfDesc>(jsonInput), nlohmann::json::type_error);
 }
 
-TEST(JsonParser, DispatchOpticalFlowMeanFlowHintAcceptsLessThanMaxDimension) {
-    const std::string jsonInput =
-        R""(
+TEST(JsonParser, DispatchOpticalFlowMeanFlowHintRange) {
+    auto jsonInput =
+        R"(
     {
-        "width": 8,
+        "width": 4,
         "height": 8,
         "grid_size": "4x4",
-        "mean_flow_l1_norm_hint": 7,
         "bindings": {
             "search_image": {
                 "id": 0,
@@ -376,41 +375,16 @@ TEST(JsonParser, DispatchOpticalFlowMeanFlowHintAcceptsLessThanMaxDimension) {
             }
         }
     }
-    )"";
+    )"_json;
 
-    const auto cmd = MakeFromJSON<DispatchOpticalFlowDesc>(jsonInput);
-    ASSERT_EQ(cmd.meanFlowL1NormHint, 7u);
-}
-
-TEST(JsonParser, DispatchOpticalFlowMeanFlowHintRejectsMaxDimension) {
-    const std::string jsonInput =
-        R""(
-    {
-        "width": 8,
-        "height": 8,
-        "grid_size": "4x4",
-        "mean_flow_l1_norm_hint": 8,
-        "bindings": {
-            "search_image": {
-                "id": 0,
-                "set": 0,
-                "resource_ref": "input_search"
-            },
-            "template_image": {
-                "id": 1,
-                "set": 0,
-                "resource_ref": "input_template"
-            },
-            "output_image": {
-                "id": 2,
-                "set": 0,
-                "resource_ref": "output_flow"
-            }
-        }
+    EXPECT_EQ(MakeFromJSON<DispatchOpticalFlowDesc>(jsonInput).meanFlowL1NormHint, 0u);
+    for (const auto hint : {0u, 7u, 8u}) {
+        jsonInput["mean_flow_l1_norm_hint"] = hint;
+        EXPECT_EQ(MakeFromJSON<DispatchOpticalFlowDesc>(jsonInput).meanFlowL1NormHint, hint);
     }
-    )"";
 
-    ASSERT_THROW(MakeFromJSON<DispatchOpticalFlowDesc>(jsonInput), std::runtime_error);
+    jsonInput["mean_flow_l1_norm_hint"] = 9u;
+    EXPECT_THROW(MakeFromJSON<DispatchOpticalFlowDesc>(jsonInput), std::runtime_error);
 }
 
 TEST(JsonParser, DispatchOpticalFlowRejectsIntegerGridSize) {
