@@ -33,10 +33,6 @@ struct GraphShapePassResult {
     std::map<DescriptorBinding, std::vector<int64_t>> outputShapesByBinding;
 };
 
-template <typename Shape> bool isConcreteShape(const Shape &shape) {
-    return std::all_of(shape.begin(), shape.end(), [](int64_t dim) { return dim > 0; });
-}
-
 template <typename ResourceDescType>
 ResourceDescType *findResource(ScenarioSpec &scenarioSpec, const Guid &guid, ResourceType resourceType) {
     const auto resource =

@@ -14,6 +14,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -58,6 +59,8 @@ class VgfView {
     ModuleType getSegmentType(uint32_t segmentIndex) const;
     std::string getSegmentName(uint32_t segmentIndex) const;
     bool hasTensorIntermediates(bool scaledOnly = false) const;
+    std::optional<uint32_t> findUnresolvedTensorIntermediate() const;
+    bool isTensorResource(uint32_t mrtIndex) const;
 #ifdef VK_ARM_tensors2
     std::optional<BlockScalingInfo> getTensorBlockScaling(uint32_t mrtIndex) const;
 #endif
@@ -104,9 +107,15 @@ class VgfView {
         // Index into the VGF model resource table.
         uint32_t resourceIndex;
         vk::DescriptorType descriptorType;
+
+        bool isImage() const {
+            return descriptorType == vk::DescriptorType::eCombinedImageSampler ||
+                   descriptorType == vk::DescriptorType::eStorageImage;
+        }
     };
 
     std::vector<VgfBinding> getBindings(uint32_t segmentIndex) const;
+    std::optional<uint32_t> findTensorIntermediate(bool scaledOnly, bool unresolvedOnly) const;
     void validateResource(const IResourceViewer &resourceViewer, uint32_t vgfMrtIndex, std::string_view vgfDirection,
                           uint32_t vgfSlotIndex) const;
 

@@ -281,6 +281,17 @@ uint64_t totalElementsFromShape(const std::vector<int64_t> &shape) {
         std::abs(std::accumulate(shape.cbegin(), shape.cend(), int64_t(1), std::multiplies<>())));
 }
 
+std::string formatShape(const std::vector<int64_t> &shape) {
+    std::string formatted = "[";
+    for (size_t i = 0; i < shape.size(); ++i) {
+        if (i > 0) {
+            formatted += ", ";
+        }
+        formatted += std::to_string(shape[i]);
+    }
+    return formatted + ']';
+}
+
 uint32_t findMemoryIdx(const Context &ctx, uint32_t memTypeBits, vk::MemoryPropertyFlags required) {
     const vk::PhysicalDeviceMemoryProperties memProps = ctx.physicalDevice().getMemoryProperties();
 
