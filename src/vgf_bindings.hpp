@@ -12,7 +12,7 @@
 #include <optional>
 #include <vector>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 /// Resolves one dispatch's external resources without creating SR intermediates.
 /// Source metadata must describe the workload. Workload and resources are
@@ -64,4 +64,4 @@ class VgfBindings {
     std::vector<ResourceBinding> _bindings;
 };
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

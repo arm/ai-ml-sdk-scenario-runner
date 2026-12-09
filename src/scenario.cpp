@@ -108,7 +108,7 @@ class ScenarioImpl final : public Scenario {
     void createRuntimeResources();
     void createRuntimeBarriers();
     void setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindings);
-    std::shared_ptr<WorkloadRuntime> workloadRuntime();
+    std::shared_ptr<workload::Runtime> workloadRuntime();
 
     workloadlib::SessionOptions workloadSessionOptions() const;
 
@@ -141,13 +141,13 @@ class ScenarioImpl final : public Scenario {
     std::vector<detail::ResourceOutput> _outputs;
     std::vector<detail::ScenarioCommand> _commands;
     // Command addresses remain stable throughout setup; each dispatch owns its session.
-    std::unordered_map<const DispatchVgfData *, std::shared_ptr<WorkloadExecution>> _vgfExecutions;
+    std::unordered_map<const DispatchVgfData *, std::shared_ptr<workload::Execution>> _vgfExecutions;
     // Selected before setup; configuration failures never change the executor.
     std::unordered_set<const DispatchVgfData *> _legacyVgfDispatches;
     std::unordered_map<MemoryResourceId, VgfAliasRequirements> _vgfAliasRequirements;
     std::shared_ptr<PipelineCache> _pipelineCache;
     // Compute owns executions; destroy them before the bridge and SR resources.
-    std::shared_ptr<WorkloadRuntime> _workloadRuntime;
+    std::shared_ptr<workload::Runtime> _workloadRuntime;
     Compute _compute;
     std::vector<PerformanceCounter> _perfCounters;
     std::ptrdiff_t _setupCounterCount{};
@@ -604,8 +604,8 @@ void ScenarioImpl::importVgfWorkloads() {
         }
         const auto &source = *_resources.get(dispatch->vgf).src;
 
-        auto execution =
-            WorkloadExecution::fromVgf(workloadRuntime(), _resources.get(dispatch->vgf).src, workloadSessionOptions());
+        auto execution = workload::Execution::fromVgf(workloadRuntime(), _resources.get(dispatch->vgf).src,
+                                                      workloadSessionOptions());
         VgfBindingMap bindings(source.getModelInterface());
         for (const auto &binding : dispatch->bindings) {
             bindings.add(binding);
@@ -649,13 +649,13 @@ void ScenarioImpl::configureVgfWorkloads() {
         const auto source = _resources.get(dispatch->vgf).src;
         const auto options = workloadSessionOptions();
         const auto &execution = _vgfExecutions.at(dispatch);
-        const VgfBindings adapter(*source, execution->workload(), _dataManager, dispatch->bindings);
+        const workload::VgfBindings adapter(*source, execution->workload(), _dataManager, dispatch->bindings);
         PerfCounterGuard guard(_perfCounters, "Create VGF Workload: " + dispatch->debugName, "Pipeline Setup");
         adapter.setResourceTilings(execution->session());
-        configureVgfAliasLayouts(adapter, execution->session(), _dataManager, _groupManager);
-        configureVgfExecutables(*execution, _resources.get(dispatch->vgf), *dispatch, _resources);
+        workload::configureVgfAliasLayouts(adapter, execution->session(), _dataManager, _groupManager);
+        workload::configureVgfExecutables(*execution, _resources.get(dispatch->vgf), *dispatch, _resources);
         // DataManager owns mappings until after Compute and the retained executions.
-        bindVgfDataGraphBinaries(*execution, *dispatch, _dataManager);
+        workload::bindVgfDataGraphBinaries(*execution, *dispatch, _dataManager);
         try {
             execution->session().configure();
         } catch (const vk::SystemError &error) {
@@ -667,7 +667,7 @@ void ScenarioImpl::configureVgfWorkloads() {
             checkWorkloadPipelineCache(execution->session(), executable,
                                        dispatch->debugName + '/' + std::string(executable.name()));
         }
-        applyVgfAliasMemoryRequirements(adapter, execution->session(), _groupManager);
+        workload::applyVgfAliasMemoryRequirements(adapter, execution->session(), _groupManager);
     }
 }
 
@@ -756,7 +756,7 @@ ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
     std::unordered_map<ImageId, vk::DataGraphOpticalFlowImageUsageFlagsARM> opticalUsages;
     for (const auto &command : _commands) {
         if (const auto *optical = std::get_if<DispatchOpticalFlowData>(&command)) {
-            for (const auto &binding : opticalFlowImageBindings(*optical)) {
+            for (const auto &binding : workload::opticalFlowImageBindings(*optical)) {
                 opticalUsages[binding.image] |= binding.usage;
             }
         }
@@ -822,9 +822,9 @@ ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
     return resolvedBindings;
 }
 
-std::shared_ptr<WorkloadRuntime> ScenarioImpl::workloadRuntime() {
+std::shared_ptr<workload::Runtime> ScenarioImpl::workloadRuntime() {
     if (!_workloadRuntime) {
-        _workloadRuntime = std::make_shared<WorkloadRuntime>(_ctx);
+        _workloadRuntime = std::make_shared<workload::Runtime>(_ctx);
     }
     return _workloadRuntime;
 }
@@ -967,7 +967,8 @@ void ScenarioImpl::setupComputeDispatch(const DispatchComputeData &dispatchCompu
 
     PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + shaderInfo.debugName, "Pipeline Setup");
     const auto prepare = [&](const auto &sessionOptions) {
-        return prepareComputeExecution(workloadRuntime(), _dataManager, shaderInfo, dispatchCompute, sessionOptions);
+        return workload::prepareComputeExecution(workloadRuntime(), _dataManager, shaderInfo, dispatchCompute,
+                                                 sessionOptions);
     };
     setupStandaloneWorkload(dispatchCompute, shaderInfo.debugName, options,
                             {"ComputeDispatch", dispatchCompute.computeDispatch.profileName},
@@ -1035,15 +1036,15 @@ void ScenarioImpl::setupFragmentDispatch(const DispatchFragmentData &dispatchFra
 
 void ScenarioImpl::setupVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries) {
     auto execution = _vgfExecutions.at(&dispatchVgf);
-    const VgfBindings adapter(_dataManager.getVgfView(dispatchVgf.vgf), execution->workload(), _dataManager,
-                              dispatchVgf.bindings);
+    const workload::VgfBindings adapter(_dataManager.getVgfView(dispatchVgf.vgf), execution->workload(), _dataManager,
+                                        dispatchVgf.bindings);
     auto bindings = execution->session().createBindingSet();
-    std::vector<VgfBindings::AliasPeerPlacement> placements;
+    std::vector<workload::VgfBindings::AliasPeerPlacement> placements;
     for (const auto &entry : adapter.resources()) {
         for (uint32_t i = 0; i < entry.resource.aliasPeerCount(); ++i) {
             const auto peer = entry.resource.aliasPeer(i);
             const auto memory = _groupManager.getMemoryManager(entry.binding.resource);
-            if (const auto offset = vgfAliasPeerOffset(peer.requirements().kind(), *memory)) {
+            if (const auto offset = workload::vgfAliasPeerOffset(peer.requirements().kind(), *memory)) {
                 placements.push_back({peer, *offset});
             }
         }
@@ -1057,7 +1058,7 @@ void ScenarioImpl::setupVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t
             return workloadlib::BoundMemoryInfo{*backing->getDeviceMemory(), 0, backing->getMemSize()};
         },
         placements);
-    bindVgfPushConstants(*execution, bindings, dispatchVgf, _dataManager);
+    workload::bindVgfPushConstants(*execution, bindings, dispatchVgf, _dataManager);
     execution->prepare(bindings);
     registerAliasedLayoutTransitions(dispatchVgf.bindings);
 
@@ -1105,8 +1106,8 @@ void ScenarioImpl::setupDataGraphBinaryDispatch(const DispatchDataGraphBinaryDat
     options.failOnCompileRequired = false;
 
     const auto prepare = [&](const auto &sessionOptions) {
-        return prepareDataGraphBinary(workloadRuntime(), dispatchDataGraphBinary, _dataManager, _compute,
-                                      sessionOptions);
+        return workload::prepareDataGraphBinary(workloadRuntime(), dispatchDataGraphBinary, _dataManager, _compute,
+                                                sessionOptions);
     };
     setupStandaloneWorkload(dispatchDataGraphBinary, binary.debugName(), options,
                             {"DataGraphDispatch", dispatchDataGraphBinary.debugName},
@@ -1118,7 +1119,7 @@ template <typename Dispatch, typename Prepare>
 void ScenarioImpl::setupStandaloneWorkload(const Dispatch &dispatch, const std::string &pipelineName,
                                            const workloadlib::SessionOptions &options, ProfiledCommand profile,
                                            vk::PipelineStageFlagBits2 stage, uint32_t &nQueries, Prepare prepare) {
-    std::shared_ptr<WorkloadExecution> execution;
+    std::shared_ptr<workload::Execution> execution;
     try {
         execution = prepare(options);
     } catch (const vk::SystemError &error) {
@@ -1138,7 +1139,7 @@ void ScenarioImpl::setupDataGraphDispatch(const DispatchDataGraphData &dispatch,
     const auto &shader = getShader(dispatch.graphShader);
     PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + shader.debugName, "Pipeline Setup");
     const auto prepare = [&](const auto &options) {
-        return prepareStandaloneDataGraph(workloadRuntime(), dispatch, _resources, _dataManager, options);
+        return workload::prepareStandaloneDataGraph(workloadRuntime(), dispatch, _resources, _dataManager, options);
     };
     setupStandaloneWorkload(dispatch, shader.debugName, workloadSessionOptions(),
                             {"DataGraphDispatch", dispatch.debugName}, vk::PipelineStageFlagBits2::eDataGraphARM,
@@ -1148,11 +1149,11 @@ void ScenarioImpl::setupDataGraphDispatch(const DispatchDataGraphData &dispatch,
 
 void ScenarioImpl::setupOpticalFlowDispatch(const DispatchOpticalFlowData &dispatch, uint32_t &nQueries) {
     PerfCounterGuard guard(_perfCounters, "Create Optical Flow Pipeline: " + dispatch.debugName, "Pipeline Setup");
-    for (const auto &binding : opticalFlowImageBindings(dispatch)) {
+    for (const auto &binding : workload::opticalFlowImageBindings(dispatch)) {
         registerAliasedImageLayoutTransition(binding.image);
     }
     const auto prepare = [&](const auto &options) {
-        return prepareStandaloneOpticalFlow(workloadRuntime(), dispatch, _dataManager, options);
+        return workload::prepareStandaloneOpticalFlow(workloadRuntime(), dispatch, _dataManager, options);
     };
     setupStandaloneWorkload(dispatch, dispatch.debugName, workloadSessionOptions(),
                             {"DataGraphDispatch", dispatch.debugName}, vk::PipelineStageFlagBits2::eDataGraphARM,

@@ -16,7 +16,7 @@ together {
 rectangle "Context\n<size:11><color:#666666>device and queues</color></size>" as context
 rectangle "Compute\n<size:11><color:#666666>commands and</color></size>\n<size:11><color:#666666>submission</color></size>" as compute
 rectangle "Pipeline objects\n<size:11><color:#666666>pipelines and</color></size>\n<size:11><color:#666666>graph sessions</color></size>" as pipelines
-rectangle "WorkloadExecution\n<size:11><color:#666666>workload, session and</color></size>\n<size:11><color:#666666>prepared bindings</color></size>" as workload
+rectangle "workload::Execution\n<size:11><color:#666666>workload, session and</color></size>\n<size:11><color:#666666>prepared bindings</color></size>" as workload
 scenario *-- context
 scenario *-- definitions
 scenario *-- resources

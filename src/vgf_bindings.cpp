@@ -8,7 +8,7 @@
 
 #include <stdexcept>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 VgfBindings::VgfBindings(const VgfView &source, const workloadlib::Workload &workload, const DataManager &resources,
                          const std::vector<TypedBinding> &externalBindings)
@@ -45,7 +45,7 @@ void VgfBindings::setResourceTilings(workloadlib::Session &session) const {
     if (&session.workload() != &_workload) {
         throw std::invalid_argument("VgfBindings::setResourceTilings: session belongs to a different workload");
     }
-    const WorkloadBindings adapter(_resources);
+    const Bindings adapter(_resources);
     for (const auto &entry : _bindings) {
         adapter.setResourceTiling(session, entry.resource, entry.binding.resource);
     }
@@ -71,7 +71,7 @@ void VgfBindings::bind(workloadlib::BindingSet &bindings, const MemoryResolver &
     if (&bindings.workload() != &_workload) {
         throw std::invalid_argument("VgfBindings::bind: binding set belongs to a different workload");
     }
-    const WorkloadBindings adapter(_resources);
+    const Bindings adapter(_resources);
     for (const auto &entry : _bindings) {
         workloadlib::BoundMemoryInfo info;
         if (entry.resource.requirements().requiresBoundMemoryInfo()) {
@@ -89,4 +89,4 @@ void VgfBindings::bind(workloadlib::BindingSet &bindings, const MemoryResolver &
     }
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

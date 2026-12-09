@@ -19,10 +19,8 @@ namespace mlsdk::scenariorunner {
 
 class DataManager;
 class GroupManager;
-class ResourceMemoryManager;
-class VgfBindings;
 class ResourceManager;
-class WorkloadExecution;
+class ResourceMemoryManager;
 
 // Shared with the direct executor retained for inferred and deferred-alias VGF dispatches.
 void applyGraphResourceShaderMetadata(ShaderInfo &shader, const VgfInfo &vgf, std::string_view moduleName);
@@ -35,6 +33,11 @@ std::optional<RawDataId> getGraphPushData(const std::vector<ResolvedPushConstant
 ShaderInfo resolveVgfShaderConfiguration(const VgfInfo &vgf, const DispatchVgfData &dispatch,
                                          const ResourceManager &resources, std::string_view moduleName,
                                          std::string_view entryPoint, bool hasEmbeddedCode);
+
+namespace workload {
+
+class Execution;
+class VgfBindings;
 
 /// Apply image-derived alias layouts before session configuration.
 void configureVgfAliasLayouts(const VgfBindings &adapter, workloadlib::Session &session, const DataManager &resources,
@@ -50,19 +53,20 @@ std::optional<vk::DeviceSize> vgfAliasPeerOffset(workloadlib::ResourceKind kind,
 /// Apply SR's compute-segment settings before configuring the session.
 /// Graph executables retain their imported configuration. Replacements may select
 /// their own entry point; all intermediate resources remain WL-owned.
-void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
+void configureVgfExecutables(Execution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
                              const ResourceManager &resources);
 
 /// Bind selected graph binaries before configure(), disabling the application
 /// pipeline cache only for those executables. Binary mappings are borrowed from
 /// resources, which must outlive configuration and, for application storage, the
 /// execution. The optional pipeline identifier is copied by workload-lib.
-void bindVgfDataGraphBinaries(WorkloadExecution &execution, const DispatchVgfData &dispatch,
-                              const DataManager &resources);
+void bindVgfDataGraphBinaries(Execution &execution, const DispatchVgfData &dispatch, const DataManager &resources);
 
 /// Bind per-compute-executable updates after configure(), including explicit
 /// empty updates. A zero-sized effective layout ignores push data as in SR.
-void bindVgfPushConstants(WorkloadExecution &execution, workloadlib::BindingSet &bindings,
-                          const DispatchVgfData &dispatch, const DataManager &resources);
+void bindVgfPushConstants(Execution &execution, workloadlib::BindingSet &bindings, const DispatchVgfData &dispatch,
+                          const DataManager &resources);
+
+} // namespace workload
 
 } // namespace mlsdk::scenariorunner

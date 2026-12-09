@@ -117,7 +117,7 @@ TEST(VgfWorkload, ResolvesRepeatedModuleTargetsAndRetainsSource) {
     auto source = makeTwoSegmentVgf(folder, true);
     std::weak_ptr<const VgfView> retained = source;
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
     source.reset();
     EXPECT_FALSE(retained.expired());
     ASSERT_EQ(retained.lock()->getModelInterface().inputs.size(), 1u);
@@ -138,7 +138,7 @@ TEST(VgfWorkload, RecordsSegmentsInOrderWithProfiling) {
     TempFolder folder("vgf_workload_recording");
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
     const auto source = makeTwoSegmentVgf(folder);
-    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
 
     DataManager resources;
     BufferInfo info;
@@ -154,9 +154,9 @@ TEST(VgfWorkload, RecordsSegmentsInOrderWithProfiling) {
         buffer.fill(context, &value, sizeof(value));
     }
 
-    const VgfBindings adapter(*source, execution->workload(), resources,
-                              {{0, 29, output, std::nullopt, vk::DescriptorType::eStorageBuffer},
-                               {0, 17, input, std::nullopt, vk::DescriptorType::eStorageBuffer}});
+    const workload::VgfBindings adapter(*source, execution->workload(), resources,
+                                        {{0, 29, output, std::nullopt, vk::DescriptorType::eStorageBuffer},
+                                         {0, 17, input, std::nullopt, vk::DescriptorType::eStorageBuffer}});
     ASSERT_EQ(adapter.resources().size(), 2u);
     EXPECT_EQ(adapter.resources()[0].binding.resource, MemoryResourceId(input));
     EXPECT_EQ(adapter.resources()[1].binding.resource, MemoryResourceId(output));
@@ -249,7 +249,7 @@ void main() { value = texelFetch(inputImage, ivec2(0), 0).r; }
                             {outputSlot}, std::vector<vgf::GraphConstantBindingRef>{}, {1, 1, 1});
     const auto source = writeVgf(folder, *encoder);
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
     DataManager resources;
     const ImageId imageId{0};
     ImageInfo info{};
@@ -266,9 +266,9 @@ void main() { value = texelFetch(inputImage, ivec2(0), 0).r; }
     auto &buffer = resources.getBufferMut(outputId);
     buffer.setup(context);
     buffer.allocateMemory(context);
-    const VgfBindings adapter(*source, execution->workload(), resources,
-                              {{0, 0, imageId, std::nullopt, vk::DescriptorType::eCombinedImageSampler},
-                               {0, 1, outputId, std::nullopt, vk::DescriptorType::eStorageBuffer}});
+    const workload::VgfBindings adapter(*source, execution->workload(), resources,
+                                        {{0, 0, imageId, std::nullopt, vk::DescriptorType::eCombinedImageSampler},
+                                         {0, 1, outputId, std::nullopt, vk::DescriptorType::eStorageBuffer}});
     adapter.setResourceTilings(execution->session());
     execution->session().configure();
     auto bindings = execution->session().createBindingSet();
@@ -311,7 +311,7 @@ TEST(VgfWorkload, RetainsContextualExternalResourceValidation) {
     auto wrongSize = input;
     wrongSize.resource = BufferId{2};
     try {
-        const VgfBindings bindings(*source, workload, resources, {wrongSize, output});
+        const workload::VgfBindings bindings(*source, workload, resources, {wrongSize, output});
         FAIL() << "Expected VGF input size validation to fail";
     } catch (const std::runtime_error &error) {
         EXPECT_NE(std::string(error.what()).find("input idx 0 expects buffer size 4"), std::string::npos);
@@ -325,7 +325,7 @@ TEST(VgfWorkload, BindsUnusedInterfaceResourcesAndSkipsUndeclaredResources) {
         TempFolder folder("vgf_unused_interface");
         Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
         const auto source = makeTwoSegmentVgf(folder, false, std::nullopt, true);
-        auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+        auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
         ASSERT_EQ(execution->workload().resourceCount(), 4u);
         DataManager resources;
         const BufferId input{0};
@@ -346,7 +346,7 @@ TEST(VgfWorkload, BindsUnusedInterfaceResourcesAndSkipsUndeclaredResources) {
         if (bindUnused) {
             supplied.push_back({0, 99, unused, std::nullopt, descriptor});
         }
-        const VgfBindings adapter(*source, execution->workload(), resources, supplied);
+        const workload::VgfBindings adapter(*source, execution->workload(), resources, supplied);
         ASSERT_EQ(adapter.resources().size(), bindUnused ? 3u : 2u);
         ASSERT_EQ(source->getModelInterface().inputs.size(), 2u);
         EXPECT_EQ(source->getModelInterface().inputs[1].bindingSlot.mBinding, 99u);
@@ -357,7 +357,7 @@ TEST(VgfWorkload, BindsUnusedInterfaceResourcesAndSkipsUndeclaredResources) {
         }
         adapter.setResourceTilings(execution->session());
         execution->session().configure();
-        const VgfBindings missingInput(*source, execution->workload(), resources, {outputBinding});
+        const workload::VgfBindings missingInput(*source, execution->workload(), resources, {outputBinding});
         auto incompleteBindings = execution->session().createBindingSet();
         missingInput.bind(incompleteBindings);
         EXPECT_THROW(execution->prepare(incompleteBindings), std::runtime_error);
@@ -382,7 +382,7 @@ TEST(VgfWorkload, QueriesEveryAliasPeerBeforeAllocatingAndBindsBackingMemory) {
     TempFolder folder("vgf_alias_requirements");
     const auto source = makeTwoSegmentVgf(folder, false, 17);
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
     DataManager resources;
     const BufferId input{0};
     const BufferId output{1};
@@ -393,8 +393,9 @@ TEST(VgfWorkload, QueriesEveryAliasPeerBeforeAllocatingAndBindsBackingMemory) {
     resources.getBufferMut(input).setup(context, backing);
     resources.getBufferMut(output).setup(context);
     const auto descriptor = vk::DescriptorType::eStorageBuffer;
-    const VgfBindings adapter(*source, execution->workload(), resources,
-                              {{0, 17, input, std::nullopt, descriptor}, {0, 29, output, std::nullopt, descriptor}});
+    const workload::VgfBindings adapter(
+        *source, execution->workload(), resources,
+        {{0, 17, input, std::nullopt, descriptor}, {0, 29, output, std::nullopt, descriptor}});
     ASSERT_EQ(adapter.resources().size(), 2u);
     EXPECT_EQ(adapter.resources()[0].aliasGroup, 17u);
     EXPECT_FALSE(adapter.resources()[1].aliasGroup.has_value());
@@ -427,7 +428,7 @@ TEST(VgfWorkload, RecordsAliasPeersAtCallerSelectedOffsets) {
     TempFolder folder("vgf_alias_offsets");
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
     const auto source = makeTwoSegmentVgf(folder, false, 17);
-    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
     execution->session().configure();
 
     // Choose a nonzero region base compatible with both external and internal buffers.
@@ -451,10 +452,11 @@ TEST(VgfWorkload, RecordsAliasPeersAtCallerSelectedOffsets) {
     resources.getBufferMut(input).setup(context, backing);
     resources.getBufferMut(output).setup(context);
     const auto descriptor = vk::DescriptorType::eStorageBuffer;
-    const VgfBindings adapter(*source, execution->workload(), resources,
-                              {{0, 17, input, std::nullopt, descriptor}, {0, 29, output, std::nullopt, descriptor}});
-    std::vector<VgfBindings::AliasPeerPlacement> placements;
-    VgfMemoryPlan plan;
+    const workload::VgfBindings adapter(
+        *source, execution->workload(), resources,
+        {{0, 17, input, std::nullopt, descriptor}, {0, 29, output, std::nullopt, descriptor}});
+    std::vector<workload::VgfBindings::AliasPeerPlacement> placements;
+    workload::VgfMemoryPlan plan;
     // Buffer setup has already collected the external allocation requirements.
     auto nextOffset = base;
     for (const auto &entry : adapter.aliasMemoryRequirements(execution->session())) {
@@ -470,7 +472,7 @@ TEST(VgfWorkload, RecordsAliasPeersAtCallerSelectedOffsets) {
     resources.getBufferMut(input).allocateMemory(context);
     resources.getBufferMut(output).allocateMemory(context);
     EXPECT_THROW(plan.apply(*backing), std::logic_error);
-    const VgfBindings::MemoryResolver memory = [&](MemoryResourceId resource) {
+    const workload::VgfBindings::MemoryResolver memory = [&](MemoryResourceId resource) {
         EXPECT_EQ(resource, MemoryResourceId(input));
         return plan.backingRegion(*backing, base);
     };
@@ -571,8 +573,8 @@ TEST(VgfWorkload, AppliesExternalTensorAndImageTilingsBeforeConfiguration) {
                             {1, 1, 1});
     const auto source = writeVgf(folder, *encoder);
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    const auto runtime = std::make_shared<WorkloadRuntime>(context);
-    auto execution = WorkloadExecution::fromVgf(runtime, source);
+    const auto runtime = std::make_shared<workload::Runtime>(context);
+    auto execution = workload::Execution::fromVgf(runtime, source);
     DataManager resources;
     TensorInfo tensorInfo{"tensor", {1}, vk::Format::eR32Sint};
     tensorInfo.tiling = Tiling::Optimal;
@@ -585,14 +587,14 @@ TEST(VgfWorkload, AppliesExternalTensorAndImageTilingsBeforeConfiguration) {
     imageInfo.tiling = Tiling::Linear;
     resources.createImage(ImageId{0}, imageInfo);
     resources.getImageMut(ImageId{0}).setup(context);
-    const VgfBindings adapter(*source, execution->workload(), resources,
-                              {{0, 4, TensorId{0}, std::nullopt, vk::DescriptorType::eTensorARM},
-                               {0, 9, ImageId{0}, std::nullopt, vk::DescriptorType::eStorageImage}});
+    const workload::VgfBindings adapter(*source, execution->workload(), resources,
+                                        {{0, 4, TensorId{0}, std::nullopt, vk::DescriptorType::eTensorARM},
+                                         {0, 9, ImageId{0}, std::nullopt, vk::DescriptorType::eStorageImage}});
     // No tensor object or pipeline is needed to select session tilings.
     adapter.setResourceTilings(execution->session());
     EXPECT_EQ(execution->session().tensorTiling(execution->workload().resource(0)), vk::TensorTilingARM::eOptimal);
     EXPECT_EQ(execution->session().imageTiling(execution->workload().resource(1)), vk::ImageTiling::eLinear);
-    auto foreign = WorkloadExecution::fromVgf(runtime, source);
+    auto foreign = workload::Execution::fromVgf(runtime, source);
     EXPECT_THROW(adapter.setResourceTilings(foreign->session()), std::invalid_argument);
 }
 } // namespace

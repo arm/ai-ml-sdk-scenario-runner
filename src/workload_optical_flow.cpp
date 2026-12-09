@@ -12,7 +12,7 @@
 #include <utility>
 #include <variant>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 namespace wl = workloadlib;
 namespace {
 
@@ -99,9 +99,9 @@ std::vector<OpticalFlowImageBinding> opticalFlowImageBindings(const DispatchOpti
     return images;
 }
 
-std::shared_ptr<WorkloadExecution> prepareStandaloneOpticalFlow(std::shared_ptr<WorkloadRuntime> runtime,
-                                                                const DispatchOpticalFlowData &dispatch,
-                                                                const DataManager &data, wl::SessionOptions options) {
+std::shared_ptr<Execution> prepareStandaloneOpticalFlow(std::shared_ptr<Runtime> runtime,
+                                                        const DispatchOpticalFlowData &dispatch,
+                                                        const DataManager &data, wl::SessionOptions options) {
     wl::OpticalFlowDescription description;
     description.inputExtent = vk::Extent2D(dispatch.width, dispatch.height);
     description.gridSize = convertGridSize(dispatch.gridSize);
@@ -114,7 +114,7 @@ std::shared_ptr<WorkloadExecution> prepareStandaloneOpticalFlow(std::shared_ptr<
         description.costFormat = data.getImage(imageId(*dispatch.outputCost)).dataType();
     }
 
-    auto execution = std::make_shared<WorkloadExecution>(
+    auto execution = std::make_shared<Execution>(
         std::move(runtime), [&description] { return wl::Workload::fromOpticalFlow(description); }, options);
     const auto &workload = execution->workload();
     auto &session = execution->session();
@@ -128,8 +128,7 @@ std::shared_ptr<WorkloadExecution> prepareStandaloneOpticalFlow(std::shared_ptr<
     session.configure();
     auto bindings = session.createBindingSet();
     for (const auto &binding : images) {
-        WorkloadBindings::bindImage(bindings, workload.resource(binding.role), data.getImage(binding.image),
-                                    binding.mip);
+        Bindings::bindImage(bindings, workload.resource(binding.role), data.getImage(binding.image), binding.mip);
     }
     bindings.setOpticalFlowDispatchInfo(
         workload.executable(0),
@@ -138,4 +137,4 @@ std::shared_ptr<WorkloadExecution> prepareStandaloneOpticalFlow(std::shared_ptr<
     return execution;
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

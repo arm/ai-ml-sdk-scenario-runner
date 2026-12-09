@@ -109,7 +109,7 @@ allocation groups and their shared memory managers.
 
 ``Compute`` owns registered execution commands, command-buffer and submission
 state. Direct compute, standalone graph modules and binaries, optical flow and
-eligible VGF dispatches use a retained ``WorkloadExecution`` as described below;
+eligible VGF dispatches use a retained ``workload::Execution`` as described below;
 legacy paths use ``Pipeline`` wrappers
 and descriptors. Each wrapper owns the
 Vulkan® objects for its dispatch, including graph sessions and their memory
@@ -127,10 +127,14 @@ and ``dispatch_optical_flow``, Scenario Runner creates a standalone Workload Lib
 workload, configures its session and prepares a binding snapshot. It registers the execution with
 ``Compute::registerProfiledWorkloadExecution()``. The bridge provides these roles:
 
-- ``WorkloadRuntime`` wraps the existing scenario context and queue.
-- ``WorkloadExecution`` owns a workload, session and prepared binding snapshot,
+SR's integration lives in ``mlsdk::scenariorunner::workload``; the library's
+own API remains in ``mlsdk::workloadlib``. Scenario orchestration, resource
+ownership and general VGF inspection remain outside the integration namespace.
+
+- ``workload::Runtime`` wraps the existing scenario context and queue.
+- ``workload::Execution`` owns a workload, session and prepared binding snapshot,
   retains its runtime and records into a supplied command buffer.
-- ``WorkloadBindings`` binds existing ``DataManager`` resources through borrowed
+- ``workload::Bindings`` binds existing ``DataManager`` resources through borrowed
   Vulkan® handles. Scenario Runner retains the resources and image-layout tracking.
 
 ``Compute`` retains the execution alongside other registered commands, with
@@ -348,7 +352,7 @@ Dispatch preparation
 ``ScenarioImpl::setupRuntimeCommands()`` visits the scenario command sequence
 and selects a preparation path for each dispatch. ``Compute`` retains direct
 compute, standalone graph modules and binaries, optical flow and eligible VGF
-workloads through ``WorkloadExecution``. Legacy dispatches use ``Pipeline``
+workloads through ``workload::Execution``. Legacy dispatches use ``Pipeline``
 objects and registered commands. Preparation determines code,
 layouts and session state and connects them to concrete resources. These steps
 do not submit the dispatch to the GPU.
@@ -410,7 +414,7 @@ The selected executor preserves segment order.
    :caption: VGF executor selection precedes resource setup; both paths preserve segment order.
    :alt: Eligible VGF dispatches import one workload, configure executables and bind external resources. Retained legacy cases expand resources and register individual segment dispatches.
 
-For imported workloads, ``configureVgfExecutables()`` applies module substitutions,
+For imported workloads, ``workload::configureVgfExecutables()`` applies module substitutions,
 specialization data, push ranges and segment barrier settings to executable views.
 SR also supplies selected graph binaries, session options and pipeline-cache
 policy. After resource allocation, ``setupVgfDispatch()`` populates a
@@ -423,7 +427,7 @@ using VGF-utils model-interface metadata. ``ModelInterfaceEntry::inputOutputInde
 and ``ResourceView::index()`` both number inputs and outputs in resource-table
 order, skipping constants and intermediates. They are not MRT indices or
 positions in the declared interface binding arrays. SR chooses the concrete
-scenario resource; ``VgfBindings`` validates it and populates the binding set.
+scenario resource; ``workload::VgfBindings`` validates it and populates the binding set.
 For example, an MRT containing an intermediate followed by an input and output
 exposes public input/output indices 0 and 1, rather than MRT indices 1 and 2.
 
@@ -487,7 +491,7 @@ or image-layout metadata needed for graph pipeline creation.
 
 For direct compute, standalone graph modules and binaries, optical flow and
 imported VGF workloads, Workload Library owns pipeline and descriptor layouts
-through the session retained by ``WorkloadExecution``. The prepared snapshot
+through the session retained by ``workload::Execution``. The prepared snapshot
 supplies bound resources and, for compute, push constants when recording.
 Workload Library owns their graph session allocations, including optical-flow cache memory.
 

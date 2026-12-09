@@ -6,9 +6,9 @@
 
 #include <cstddef>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
-workloadlib::SpecializationInfo workloadSpecializationInfo(const std::vector<SpecializationConstant> &constants) {
+workloadlib::SpecializationInfo specializationInfo(const std::vector<SpecializationConstant> &constants) {
     workloadlib::SpecializationInfo info;
     for (const auto &constant : constants) {
         const auto offset = static_cast<uint32_t>(info.data.size());
@@ -19,4 +19,4 @@ workloadlib::SpecializationInfo workloadSpecializationInfo(const std::vector<Spe
     return info;
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

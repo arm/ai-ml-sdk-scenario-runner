@@ -15,7 +15,7 @@
 #include <variant>
 #include <vector>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 namespace wl = workloadlib;
 namespace {
 
@@ -34,9 +34,9 @@ wl::DataGraphResource describeTensorBinding(const TypedBinding &binding, const T
     return result;
 }
 
-void prepareDataGraphExecution(WorkloadExecution &execution, const std::vector<TypedBinding> &scenarioBindings,
+void prepareDataGraphExecution(Execution &execution, const std::vector<TypedBinding> &scenarioBindings,
                                const DataManager &data) {
-    const WorkloadBindings binder(data);
+    const Bindings binder(data);
     auto &session = execution.session();
     const auto &workload = execution.workload();
     const auto executable = workload.executable(0);
@@ -157,27 +157,26 @@ void bindDataGraphBinary(wl::Session &session, wl::ExecutableView executable, co
                                 identifier, executable.index());
 }
 
-std::shared_ptr<WorkloadExecution> prepareStandaloneDataGraph(std::shared_ptr<WorkloadRuntime> runtime,
-                                                              const DispatchDataGraphData &dispatch,
-                                                              const ResourceManager &resources, const DataManager &data,
-                                                              wl::SessionOptions options) {
+std::shared_ptr<Execution> prepareStandaloneDataGraph(std::shared_ptr<Runtime> runtime,
+                                                      const DispatchDataGraphData &dispatch,
+                                                      const ResourceManager &resources, const DataManager &data,
+                                                      wl::SessionOptions options) {
     auto description = describeStandaloneDataGraph(dispatch, resources, data);
-    auto execution = std::make_shared<WorkloadExecution>(
+    auto execution = std::make_shared<Execution>(
         std::move(runtime), [&] { return wl::Workload::fromDataGraph(std::move(description)); }, options);
     prepareDataGraphExecution(*execution, dispatch.bindings, data);
     return execution;
 }
 
-std::shared_ptr<WorkloadExecution> prepareDataGraphBinary(std::shared_ptr<WorkloadRuntime> runtime,
-                                                          const DispatchDataGraphBinaryData &dispatch,
-                                                          const DataManager &data, const Compute &compute,
-                                                          wl::SessionOptions options) {
+std::shared_ptr<Execution> prepareDataGraphBinary(std::shared_ptr<Runtime> runtime,
+                                                  const DispatchDataGraphBinaryData &dispatch, const DataManager &data,
+                                                  const Compute &compute, wl::SessionOptions options) {
     auto description = describeDataGraphBinary(dispatch, data, compute);
-    auto execution = std::make_shared<WorkloadExecution>(
+    auto execution = std::make_shared<Execution>(
         std::move(runtime), [&] { return wl::Workload::fromDataGraph(std::move(description)); }, options);
     bindDataGraphBinary(execution->session(), execution->workload().executable(0), dispatch.binaryData, data);
     prepareDataGraphExecution(*execution, dispatch.bindings, data);
     return execution;
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

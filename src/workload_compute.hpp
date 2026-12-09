@@ -12,13 +12,15 @@ namespace mlsdk::scenariorunner {
 
 class DataManager;
 
+namespace workload {
+
 /// Prepare a standalone compute dispatch using existing SR resources and
 /// compiled shader bytes. SR retains image layouts and command synchronization.
 /// Push payloads update the supplied prefix; absent data records no update.
 /// The caller supplies cache and robustness session options.
-std::shared_ptr<WorkloadExecution> prepareComputeExecution(std::shared_ptr<WorkloadRuntime> runtime,
-                                                           const DataManager &resources, const ShaderInfo &shader,
-                                                           const DispatchComputeData &dispatch,
-                                                           workloadlib::SessionOptions options = {});
+std::shared_ptr<Execution> prepareComputeExecution(std::shared_ptr<Runtime> runtime, const DataManager &resources,
+                                                   const ShaderInfo &shader, const DispatchComputeData &dispatch,
+                                                   workloadlib::SessionOptions options = {});
 
+} // namespace workload
 } // namespace mlsdk::scenariorunner

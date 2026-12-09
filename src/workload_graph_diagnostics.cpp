@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 namespace {
 
 // Keep in sync with the optional property defined by emulation-layer.
@@ -47,8 +47,8 @@ std::vector<uint8_t> readSessionMemory(const vk::raii::Device &device,
 
 } // namespace
 
-bool dumpWorkloadGraphDebugDatabase(const workloadlib::Session &session, uint32_t executableIndex,
-                                    const std::filesystem::path &path) {
+bool dumpGraphDebugDatabase(const workloadlib::Session &session, uint32_t executableIndex,
+                            const std::filesystem::path &path) {
     const auto data =
         propertyData(session, executableIndex, vk::DataGraphPipelinePropertyARM::eNeuralAcceleratorDebugDatabase);
     if (data.empty()) {
@@ -60,8 +60,8 @@ bool dumpWorkloadGraphDebugDatabase(const workloadlib::Session &session, uint32_
     return true;
 }
 
-bool dumpWorkloadGraphStatistics(const workloadlib::Session &session, uint32_t executableIndex,
-                                 const vk::raii::Device &device, const std::filesystem::path &path) {
+bool dumpGraphStatistics(const workloadlib::Session &session, uint32_t executableIndex, const vk::raii::Device &device,
+                         const std::filesystem::path &path) {
     if (propertyData(session, executableIndex, vk::DataGraphPipelinePropertyARM::eNeuralAcceleratorStatisticsInfo)
             .empty()) {
         return false;
@@ -88,8 +88,8 @@ bool dumpWorkloadGraphStatistics(const workloadlib::Session &session, uint32_t e
     return true;
 }
 
-void dumpWorkloadGraphProfiling(const workloadlib::Session &session, uint32_t executableIndex,
-                                const std::filesystem::path &directory, uint32_t graphPipelineIndex) {
+void dumpGraphProfiling(const workloadlib::Session &session, uint32_t executableIndex,
+                        const std::filesystem::path &directory, uint32_t graphPipelineIndex) {
     const auto index = std::to_string(graphPipelineIndex);
     std::vector<uint8_t> data;
     try {
@@ -110,9 +110,8 @@ void dumpWorkloadGraphProfiling(const workloadlib::Session &session, uint32_t ex
     }
 }
 
-void dumpWorkloadGraphSessionRAMs(const workloadlib::Session &session, uint32_t executableIndex,
-                                  const vk::raii::Device &device, const std::filesystem::path &directory,
-                                  uint32_t &graphPipelineIndex) {
+void dumpGraphSessionRAMs(const workloadlib::Session &session, uint32_t executableIndex, const vk::raii::Device &device,
+                          const std::filesystem::path &directory, uint32_t &graphPipelineIndex) {
     bool allStored = true;
     for (uint32_t i = 0; i < session.dataGraphSessionMemoryCount(executableIndex); ++i) {
         const auto data = readSessionMemory(device, session.dataGraphSessionMemory(executableIndex, i));
@@ -126,4 +125,4 @@ void dumpWorkloadGraphSessionRAMs(const workloadlib::Session &session, uint32_t 
     }
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

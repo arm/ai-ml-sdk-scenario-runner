@@ -15,6 +15,8 @@ namespace mlsdk::scenariorunner {
 
 class DataManager;
 
+namespace workload {
+
 struct OpticalFlowImageBinding {
     workloadlib::OpticalFlowRole role;
     vk::DataGraphOpticalFlowImageUsageFlagBitsARM usage;
@@ -25,9 +27,10 @@ struct OpticalFlowImageBinding {
 /// Resolve the named roles used for image allocation, layout tracking and binding.
 std::vector<OpticalFlowImageBinding> opticalFlowImageBindings(const DispatchOpticalFlowData &dispatch);
 
-std::shared_ptr<WorkloadExecution> prepareStandaloneOpticalFlow(std::shared_ptr<WorkloadRuntime> runtime,
-                                                                const DispatchOpticalFlowData &dispatch,
-                                                                const DataManager &data,
-                                                                workloadlib::SessionOptions options = {});
+std::shared_ptr<Execution> prepareStandaloneOpticalFlow(std::shared_ptr<Runtime> runtime,
+                                                        const DispatchOpticalFlowData &dispatch,
+                                                        const DataManager &data,
+                                                        workloadlib::SessionOptions options = {});
 
+} // namespace workload
 } // namespace mlsdk::scenariorunner

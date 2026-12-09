@@ -115,7 +115,7 @@ void Compute::reset() {
     _resetFence();
 }
 
-void Compute::registerWorkloadExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
+void Compute::registerWorkloadExecution(std::shared_ptr<workload::Execution> execution, const std::string &debugName,
                                         ProfiledCommand profile, bool implicitBarrier) {
     if (!execution || !execution->isPrepared()) {
         throw std::invalid_argument("Cannot register an unprepared workload execution");
@@ -127,7 +127,7 @@ void Compute::registerWorkloadExecution(std::shared_ptr<WorkloadExecution> execu
     }
 }
 
-void Compute::registerProfiledWorkloadExecution(std::shared_ptr<WorkloadExecution> execution,
+void Compute::registerProfiledWorkloadExecution(std::shared_ptr<workload::Execution> execution,
                                                 const std::string &debugName, ProfiledCommand profile,
                                                 bool implicitBarrier, vk::PipelineStageFlagBits2 stage,
                                                 uint32_t &nQueries) {
@@ -136,7 +136,7 @@ void Compute::registerProfiledWorkloadExecution(std::shared_ptr<WorkloadExecutio
     registerWriteTimestamp(nQueries++, stage);
 }
 
-void Compute::registerVgfExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
+void Compute::registerVgfExecution(std::shared_ptr<workload::Execution> execution, const std::string &debugName,
                                    uint32_t &nQueries, bool implicitBarrier) {
     if (!execution || !execution->isPrepared()) {
         throw std::invalid_argument("Cannot register an unprepared VGF execution");
@@ -819,7 +819,7 @@ void Compute::dumpNeuralDebugDatabase(const std::filesystem::path &neuralDebugDa
         [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
             const auto path = neuralDebugDatabaseDumpDir /
                               ("Graph_Pipeline_" + std::to_string(graphPipelineIdx) + "_Debug_Database.bin");
-            if (dumpWorkloadGraphDebugDatabase(session, executableIndex, path)) {
+            if (workload::dumpGraphDebugDatabase(session, executableIndex, path)) {
                 ++graphPipelineIdx;
             }
         });
@@ -866,7 +866,7 @@ void Compute::dumpNeuralStatistics(const std::filesystem::path &neuralStatistics
             const char mode = neuralStatisticsMode == vk::NeuralAcceleratorStatisticsModeARM::eStatistics0 ? '0' : '1';
             const auto path = neuralStatisticsDumpDir /
                               ("Graph_Pipeline_" + std::to_string(graphPipelineIdx) + "_Statistics_" + mode + ".bin");
-            if (dumpWorkloadGraphStatistics(session, executableIndex, _ctx.device(), path)) {
+            if (workload::dumpGraphStatistics(session, executableIndex, _ctx.device(), path)) {
                 ++graphPipelineIdx;
             }
         });
@@ -912,7 +912,7 @@ void Compute::dumpGraphProfilingData(const std::filesystem::path &graphProfiling
             }
         },
         [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
-            dumpWorkloadGraphProfiling(session, executableIndex, graphProfilingDumpDir, graphPipelineIdx++);
+            workload::dumpGraphProfiling(session, executableIndex, graphProfilingDumpDir, graphPipelineIdx++);
         });
 }
 
@@ -941,7 +941,8 @@ void Compute::sessionRAMsDump(const std::filesystem::path &sessionRAMsDumpDir) c
             }
         },
         [&](const workloadlib::Session &session, uint32_t executableIndex, const std::string &) {
-            dumpWorkloadGraphSessionRAMs(session, executableIndex, _ctx.device(), sessionRAMsDumpDir, graphPipelineIdx);
+            workload::dumpGraphSessionRAMs(session, executableIndex, _ctx.device(), sessionRAMsDumpDir,
+                                           graphPipelineIdx);
         });
 }
 

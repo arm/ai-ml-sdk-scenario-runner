@@ -12,6 +12,8 @@ namespace mlsdk::scenariorunner {
 
 class ResourceMemoryManager;
 
+namespace workload {
+
 /// Alias-peer requirements for one shared backing allocation, collected across dispatches.
 /// Callers select the group and placements; overlapping placements are allowed.
 /// Supply Vulkan allocation requirements, not logical resource byte sizes.
@@ -42,4 +44,5 @@ class VgfMemoryPlan {
     vk::MemoryRequirements _requirements{0, 1, ~uint32_t{0}};
 };
 
+} // namespace workload
 } // namespace mlsdk::scenariorunner

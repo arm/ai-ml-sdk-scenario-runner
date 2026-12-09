@@ -129,7 +129,7 @@ TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData)
     TempFolder folder("vgf_configuration");
     const auto source = makeVgf(folder);
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    auto execution = WorkloadExecution::fromVgf(std::make_shared<WorkloadRuntime>(context), source);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
     ResourceManager resources;
     DispatchVgfData dispatch{VgfId{0}};
     dispatch.shaderSubstitutions = {{resources.addShader(replacementShader()), "second"}};
@@ -138,7 +138,7 @@ TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData)
     // VGF settings override replacement metadata; the first matching target wins.
     info.pushConstantsSize = 8;
     info.specializationConstantMaps = {{{{5, {3}}}, "first"}, {{{5, {5}}}, "second"}, {{{5, {99}}}, "second"}};
-    configureVgfExecutables(*execution, info, dispatch, resources);
+    workload::configureVgfExecutables(*execution, info, dispatch, resources);
     for (const auto executable : execution->workload().executables()) {
         EXPECT_EQ(execution->session().pushConstantSize(executable), 8u);
     }
@@ -154,9 +154,9 @@ TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData)
         const int32_t value = id == input ? 3 : 0;
         buffer.fill(context, &value, sizeof(value));
     }
-    const VgfBindings adapter(*source, execution->workload(), data,
-                              {{0, 17, input, std::nullopt, vk::DescriptorType::eStorageBuffer},
-                               {0, 29, output, std::nullopt, vk::DescriptorType::eStorageBuffer}});
+    const workload::VgfBindings adapter(*source, execution->workload(), data,
+                                        {{0, 17, input, std::nullopt, vk::DescriptorType::eStorageBuffer},
+                                         {0, 29, output, std::nullopt, vk::DescriptorType::eStorageBuffer}});
     adapter.setResourceTilings(execution->session());
     execution->session().configure();
     auto bindings = execution->session().createBindingSet();
@@ -165,7 +165,7 @@ TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData)
     addPushData(data, folder, RawDataId{1}, 2);
     // Four-byte prefix updates are valid for the eight-byte effective layout.
     dispatch.pushConstants = {{RawDataId{0}, "first"}, {RawDataId{1}, "second"}, {RawDataId{0}, "second"}};
-    bindVgfPushConstants(*execution, bindings, dispatch, data);
+    workload::bindVgfPushConstants(*execution, bindings, dispatch, data);
     execution->prepare(bindings);
     Compute compute(context);
     uint32_t queries = 0;
@@ -352,14 +352,14 @@ TEST(VgfConfigurationIntegration, RoutesSelectedBinaryAndCachePolicyToGraphExecu
         .write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     data.createRawData(RawDataId{0}, {"binary", path.string()});
 
-    const auto runtime = std::make_shared<WorkloadRuntime>(context);
+    const auto runtime = std::make_shared<workload::Runtime>(context);
 
     BinaryPipelineMock mock(context);
     for (const bool applicationStorage : {false, true}) {
         mock.calls.clear();
         mlsdk::workloadlib::SessionOptions options;
         options.pipelineCache = &cache;
-        auto execution = WorkloadExecution::fromVgf(runtime, source, options);
+        auto execution = workload::Execution::fromVgf(runtime, source, options);
         VgfInfo info;
         info.src = source;
         info.pushConstantsSize = 4;
@@ -369,8 +369,8 @@ TEST(VgfConfigurationIntegration, RoutesSelectedBinaryAndCachePolicyToGraphExecu
         selected.pipelineIdentifier = std::vector<uint8_t>{0x12, 0x34};
         selected.useApplicationStorage = applicationStorage;
         dispatch.dataGraphBinaries.emplace(2, std::move(selected));
-        configureVgfExecutables(*execution, info, dispatch, resources);
-        bindVgfDataGraphBinaries(*execution, dispatch, data);
+        workload::configureVgfExecutables(*execution, info, dispatch, resources);
+        workload::bindVgfDataGraphBinaries(*execution, dispatch, data);
         dispatch.dataGraphBinaries.clear(); // WL copies the identifier; binary bytes remain mapped in data.
         EXPECT_THROW(execution->session().configure(), vk::SystemError);
         ASSERT_EQ(mock.calls.size(), 1u);
