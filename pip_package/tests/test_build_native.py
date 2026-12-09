@@ -53,7 +53,7 @@ def test_build_native_limits_build_and_install_to_wheel_payload(
     assert install_command[install_command.index("--component") + 1] == "mlsdk_wheel"
 
 
-@pytest.mark.parametrize("system", ["Linux", "Windows"])
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
 def test_build_native_enables_hlsl_from_environment(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
