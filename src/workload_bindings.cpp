@@ -4,6 +4,8 @@
  */
 #include "workload_bindings.hpp"
 
+#include "mlworkloadlib/session.hpp"
+
 #include <stdexcept>
 #include <variant>
 
@@ -21,6 +23,15 @@ workloadlib::ResourceRequirements imageRequirements(const Image &image, const Ty
     requirements.image.requiredLayout = layout;
     requirements.image.range = image.viewRange(binding.lod);
     return requirements;
+}
+
+void WorkloadBindings::setResourceTiling(workloadlib::Session &session, workloadlib::ResourceView resource,
+                                         MemoryResourceId scenarioResource) const {
+    if (const auto *tensor = std::get_if<TensorId>(&scenarioResource)) {
+        session.setTensorTiling(resource, _resources.getTensor(*tensor).tiling());
+    } else if (const auto *image = std::get_if<ImageId>(&scenarioResource)) {
+        session.setImageTiling(resource, _resources.getImage(*image).tiling());
+    }
 }
 
 void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource,

@@ -45,12 +45,9 @@ void VgfBindings::setResourceTilings(workloadlib::Session &session) const {
     if (&session.workload() != &_workload) {
         throw std::invalid_argument("VgfBindings::setResourceTilings: session belongs to a different workload");
     }
+    const WorkloadBindings adapter(_resources);
     for (const auto &entry : _bindings) {
-        if (const auto *image = std::get_if<ImageId>(&entry.binding.resource)) {
-            session.setImageTiling(entry.resource, _resources.getImage(*image).tiling());
-        } else if (const auto *tensor = std::get_if<TensorId>(&entry.binding.resource)) {
-            session.setTensorTiling(entry.resource, _resources.getTensor(*tensor).tiling());
-        }
+        adapter.setResourceTiling(session, entry.resource, entry.binding.resource);
     }
 }
 

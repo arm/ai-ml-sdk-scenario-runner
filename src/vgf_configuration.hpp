@@ -40,6 +40,10 @@ ShaderInfo resolveVgfShaderConfiguration(const VgfInfo &vgf, const DispatchVgfDa
 void configureVgfAliasLayouts(const VgfBindings &adapter, workloadlib::Session &session, const DataManager &resources,
                               GroupManager &groups);
 
+/// Merge WL alias-peer requirements into SR backing before allocating resource memory.
+void applyVgfAliasMemoryRequirements(const VgfBindings &adapter, const workloadlib::Session &session,
+                                     GroupManager &groups);
+
 /// Explicit placement for tensor peers; other peers use the default allocation-relative offset.
 std::optional<vk::DeviceSize> vgfAliasPeerOffset(workloadlib::ResourceKind kind, const ResourceMemoryManager &backing);
 

@@ -25,6 +25,10 @@ class WorkloadBindings {
     explicit WorkloadBindings(const DataManager &resources) : _resources(resources) {}
     ~WorkloadBindings() = default;
 
+    /// Apply runtime tensor/image tiling before configuring the session; buffers need no selection.
+    void setResourceTiling(workloadlib::Session &session, workloadlib::ResourceView resource,
+                           MemoryResourceId scenarioResource) const;
+
     /// SR owns boundary transitions and layout tracking. An image entry layout
     /// asks WL to transition for its accesses and restore that layout afterward.
     /// When omitted, SR establishes the workload's required layout before use.

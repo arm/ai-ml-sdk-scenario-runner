@@ -7,8 +7,8 @@
 #include "data_manager.hpp"
 #include "utils.hpp"
 #include "workload_bindings.hpp"
+#include "workload_configuration.hpp"
 
-#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -71,15 +71,7 @@ workloadlib::ComputeShaderDescription computeDescription(const DataManager &reso
     // There is only one executable. SR supplies the optional trailing dependency.
     description.implicitBarrier = false;
 
-    using ConstantValue = decltype(SpecializationConstant::value);
-    auto &specialization = description.specializationInfo;
-    specialization.data.resize(shader.specializationConstants.size() * sizeof(ConstantValue));
-    for (const auto &constant : shader.specializationConstants) {
-        const auto offset = specialization.mapEntries.size() * sizeof(ConstantValue);
-        specialization.mapEntries.emplace_back(static_cast<uint32_t>(constant.id), static_cast<uint32_t>(offset),
-                                               sizeof(ConstantValue));
-        std::memcpy(specialization.data.data() + offset, &constant.value, sizeof(ConstantValue));
-    }
+    description.specializationInfo = workloadSpecializationInfo(shader.specializationConstants);
     for (const auto &binding : dispatch.bindings) {
         description.resources.push_back({{},
                                          binding.set,
@@ -101,21 +93,17 @@ std::shared_ptr<WorkloadExecution> prepareComputeExecution(std::shared_ptr<Workl
         std::move(runtime), [&] { return workloadlib::Workload::fromComputeShader(std::move(description)); }, options);
     auto &session = execution->session();
     const auto &workload = execution->workload();
+    const WorkloadBindings adapter(resources);
     // Standalone descriptions expose one public resource per supplied binding,
     // in the same order, even when multiple bindings refer to the same SR object.
     for (uint32_t index = 0; index < workload.resourceCount(); ++index) {
         const auto &binding = dispatch.bindings.at(index);
         const auto resource = workload.resource(index);
-        if (const auto *tensor = std::get_if<TensorId>(&binding.resource)) {
-            session.setTensorTiling(resource, resources.getTensor(*tensor).tiling());
-        } else if (const auto *image = std::get_if<ImageId>(&binding.resource)) {
-            session.setImageTiling(resource, resources.getImage(*image).tiling());
-        }
+        adapter.setResourceTiling(session, resource, binding.resource);
     }
     session.configure();
 
     auto bindings = session.createBindingSet();
-    const WorkloadBindings adapter(resources);
     for (uint32_t index = 0; index < workload.resourceCount(); ++index) {
         adapter.bind(bindings, workload.resource(index), dispatch.bindings.at(index));
     }

@@ -8,12 +8,14 @@
 #include "glsl_compiler.hpp"
 #include "group_manager.hpp"
 #include "vgf_bindings.hpp"
+#include "vgf_memory_plan.hpp"
 #ifdef SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT
 #    include "hlsl_compiler.hpp"
 #endif
 #include "logging.hpp"
 #include "resource_manager.hpp"
 #include "utils.hpp"
+#include "workload_configuration.hpp"
 #include "workload_data_graph.hpp"
 #include "workload_execution.hpp"
 
@@ -21,21 +23,11 @@
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 
 namespace mlsdk::scenariorunner {
 namespace {
-
-workloadlib::SpecializationInfo specializationInfo(const std::vector<SpecializationConstant> &constants) {
-    workloadlib::SpecializationInfo info;
-    for (const auto &constant : constants) {
-        const auto offset = static_cast<uint32_t>(info.data.size());
-        info.mapEntries.emplace_back(static_cast<uint32_t>(constant.id), offset, sizeof(constant.value));
-        const auto *bytes = reinterpret_cast<const std::byte *>(&constant.value);
-        info.data.insert(info.data.end(), bytes, bytes + sizeof(constant.value));
-    }
-    return info;
-}
 
 const ShaderInfo *substitutionShader(const DispatchVgfData &dispatch, const ResourceManager &resources,
                                      std::string_view moduleName) {
@@ -110,6 +102,22 @@ ShaderInfo resolveVgfShaderConfiguration(const VgfInfo &vgf, const DispatchVgfDa
     return shader;
 }
 
+namespace {
+bool hasGraphBinding(const workloadlib::Workload &workload, uint32_t resourceIndex) {
+    for (const auto executable : workload.executables()) {
+        if (executable.type() != workloadlib::ExecutableKind::Graph) {
+            continue;
+        }
+        for (uint32_t i = 0; i < executable.interfaceDescriptorBindingCount(); ++i) {
+            if (executable.interfaceDescriptorBinding(i).resourceIndex == resourceIndex) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+} // namespace
+
 std::optional<vk::DeviceSize> vgfAliasPeerOffset(workloadlib::ResourceKind kind, const ResourceMemoryManager &backing) {
     if (kind == workloadlib::ResourceKind::Tensor) {
         return backing.getSubresourceOffset();
@@ -143,18 +151,10 @@ void configureVgfAliasLayouts(const VgfBindings &adapter, workloadlib::Session &
         if (const auto *id = std::get_if<TensorId>(&entry.binding.resource)) {
             const auto declared = entry.resource.requirements().asTensor().stride();
             const auto &actual = resources.getTensor(*id).dimStrides();
-            if (!std::equal(declared.begin(), declared.end(), actual.begin(), actual.end())) {
-                for (const auto executable : session.workload().executables()) {
-                    if (executable.type() != workloadlib::ExecutableKind::Graph) {
-                        continue;
-                    }
-                    for (uint32_t i = 0; i < executable.interfaceDescriptorBindingCount(); ++i) {
-                        if (executable.interfaceDescriptorBinding(i).resourceIndex == entry.resource.index()) {
-                            throw std::runtime_error("TODO(VGF_ALIAS_STRIDES): graph tensor binding needs public "
-                                                     "resource stride overrides");
-                        }
-                    }
-                }
+            if (!std::equal(declared.begin(), declared.end(), actual.begin(), actual.end()) &&
+                hasGraphBinding(session.workload(), entry.resource.index())) {
+                throw std::runtime_error("TODO(VGF_ALIAS_STRIDES): graph tensor binding needs public "
+                                         "resource stride overrides");
             }
         }
         for (uint32_t i = 0; i < entry.resource.aliasPeerCount(); ++i) {
@@ -166,6 +166,23 @@ void configureVgfAliasLayouts(const VgfBindings &adapter, workloadlib::Session &
                     peer, tensorStridesForImage({shape.begin(), shape.end()}, requirements.format(), *memory));
             }
         }
+    }
+}
+
+void applyVgfAliasMemoryRequirements(const VgfBindings &adapter, const workloadlib::Session &session,
+                                     GroupManager &groups) {
+    std::unordered_map<ResourceMemoryManager *, VgfMemoryPlan> plans;
+    for (const auto &peer : adapter.aliasMemoryRequirements(session)) {
+        const auto backing = groups.getMemoryManager(peer.resource);
+        // Image-backed tensors start at the image's subresource offset;
+        // other peers retain the legacy allocation-relative zero placement.
+        const auto offset = vgfAliasPeerOffset(peer.peer.requirements().kind(), *backing).value_or(0);
+        plans[backing.get()].addAliasPeer(peer.requirements, 0, offset);
+    }
+    // Each plan updates independent backing; iteration order is irrelevant.
+    // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+    for (const auto &[backing, plan] : plans) {
+        plan.apply(*backing);
     }
 }
 
@@ -197,7 +214,7 @@ void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, c
         }
         // The direct compute-segment path uses SR settings, including shader
         // defaults and a zero push range, rather than the imported VGF values.
-        session.setSpecializationInfo(executable, specializationInfo(shader.specializationConstants));
+        session.setSpecializationInfo(executable, workloadSpecializationInfo(shader.specializationConstants));
         session.setPushConstantSize(executable, shader.pushConstantsSize);
     }
 }

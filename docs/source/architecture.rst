@@ -125,7 +125,7 @@ Workload Library boundary
 For ``dispatch_compute``, ``dispatch_data_graph``, ``dispatch_data_graph_binary``
 and ``dispatch_optical_flow``, Scenario Runner creates a standalone Workload Library
 workload, configures its session and prepares a binding snapshot. It registers the execution with
-``Compute::registerWorkloadExecution()``. The bridge provides these roles:
+``Compute::registerProfiledWorkloadExecution()``. The bridge provides these roles:
 
 - ``WorkloadRuntime`` wraps the existing scenario context and queue.
 - ``WorkloadExecution`` owns a workload, session and prepared binding snapshot,
@@ -413,7 +413,7 @@ The selected executor preserves segment order.
 For imported workloads, ``configureVgfExecutables()`` applies module substitutions,
 specialization data, push ranges and segment barrier settings to executable views.
 SR also supplies selected graph binaries, session options and pipeline-cache
-policy. After resource allocation, ``prepareVgfDispatch()`` populates a
+policy. After resource allocation, ``setupVgfDispatch()`` populates a
 ``BindingSet``, including push payloads and alias allocation metadata, and prepares
 one execution for recording. Workload Library resolves segment descriptors and
 manages intermediate resources.
@@ -427,7 +427,7 @@ scenario resource; ``VgfBindings`` validates it and populates the binding set.
 For example, an MRT containing an intermediate followed by an input and output
 exposes public input/output indices 0 and 1, rather than MRT indices 1 and 2.
 
-For retained legacy dispatches, ``prepareLegacyVgfDispatch()`` registers segments
+For retained legacy dispatches, ``setupLegacyVgfDispatch()`` registers segments
 individually. Binding resolution first builds a map keyed by VGF model-resource
 table index.
 It starts with the internal resources created during resource expansion.

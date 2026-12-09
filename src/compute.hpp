@@ -69,6 +69,12 @@ class Compute {
     void registerWorkloadExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
                                    ProfiledCommand profile, bool implicitBarrier);
 
+    /// Register a standalone workload with timestamps around its complete command.
+    /// VGF uses executable-level profiling through registerVgfExecution().
+    void registerProfiledWorkloadExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
+                                           ProfiledCommand profile, bool implicitBarrier,
+                                           vk::PipelineStageFlagBits2 stage, uint32_t &nQueries);
+
     /// Record one prepared VGF workload, profiling its executables in workload
     /// order. Reserves two queries per executable in the scenario query pool.
     /// WL owns internal dependencies. The optional SR boundary barrier follows
