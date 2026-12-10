@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <variant>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 workloadlib::ResourceRequirements imageRequirements(const Image &image, const TypedBinding &binding,
                                                     vk::ImageLayout layout, vk::ImageUsageFlags usage) {
@@ -25,8 +25,8 @@ workloadlib::ResourceRequirements imageRequirements(const Image &image, const Ty
     return requirements;
 }
 
-void WorkloadBindings::setResourceTiling(workloadlib::Session &session, workloadlib::ResourceView resource,
-                                         MemoryResourceId scenarioResource) const {
+void Bindings::setResourceTiling(workloadlib::Session &session, workloadlib::ResourceView resource,
+                                 MemoryResourceId scenarioResource) const {
     if (const auto *tensor = std::get_if<TensorId>(&scenarioResource)) {
         session.setTensorTiling(resource, _resources.getTensor(*tensor).tiling());
     } else if (const auto *image = std::get_if<ImageId>(&scenarioResource)) {
@@ -34,9 +34,8 @@ void WorkloadBindings::setResourceTiling(workloadlib::Session &session, workload
     }
 }
 
-void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource,
-                            const TypedBinding &binding, workloadlib::BoundMemoryInfo memory,
-                            std::optional<vk::ImageLayout> imageEntryLayout) const {
+void Bindings::bind(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource, const TypedBinding &binding,
+                    workloadlib::BoundMemoryInfo memory, std::optional<vk::ImageLayout> imageEntryLayout) const {
     if (resource.requirements().descriptorType() != binding.vkDescriptorType) {
         throw std::runtime_error("Scenario descriptor type does not match workload resource");
     }
@@ -57,9 +56,9 @@ void WorkloadBindings::bind(workloadlib::BindingSet &bindings, workloadlib::Reso
     }
 }
 
-void WorkloadBindings::bindImage(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource,
-                                 const Image &image, std::optional<uint32_t> lod, workloadlib::BoundMemoryInfo memory,
-                                 std::optional<vk::ImageLayout> imageEntryLayout) {
+void Bindings::bindImage(workloadlib::BindingSet &bindings, workloadlib::ResourceView resource, const Image &image,
+                         std::optional<uint32_t> lod, workloadlib::BoundMemoryInfo memory,
+                         std::optional<vk::ImageLayout> imageEntryLayout) {
     workloadlib::ImageBindingInfo info;
     info.image = image.image();
     info.memory = memory;
@@ -72,4 +71,4 @@ void WorkloadBindings::bindImage(workloadlib::BindingSet &bindings, workloadlib:
     bindings.bindImage(resource, info);
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

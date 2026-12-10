@@ -114,7 +114,7 @@ class WorkloadDataGraph : public testing::Test {
     Context context;
     ResourceManager resources;
     DataManager data;
-    std::shared_ptr<WorkloadRuntime> runtime = std::make_shared<WorkloadRuntime>(context);
+    std::shared_ptr<workload::Runtime> runtime = std::make_shared<workload::Runtime>(context);
 
     TensorId addTensor(const std::vector<int64_t> &shape, vk::Format format, Tiling tiling = Tiling::Linear,
                        std::shared_ptr<ResourceMemoryManager> memory = std::make_shared<ResourceMemoryManager>()) {
@@ -135,7 +135,7 @@ class WorkloadDataGraph : public testing::Test {
         return DispatchDataGraphData(resources.addShader(graphShader(asset)));
     }
 
-    std::shared_ptr<WorkloadExecution> prepareVgf(TempFolder &folder, const std::vector<wl::ExecutableKind> &kinds) {
+    std::shared_ptr<workload::Execution> prepareVgf(TempFolder &folder, const std::vector<wl::ExecutableKind> &kinds) {
         const auto input = addTensor({1, 16, 16, 16}, vk::Format::eR8Sint);
         const auto output = addTensor({1, 8, 8, 16}, vk::Format::eR8Sint);
         const std::vector<int8_t> values(size_t{16} * 16 * 16, 0);
@@ -182,7 +182,7 @@ class WorkloadDataGraph : public testing::Test {
         }
         wl::SessionOptions options;
         options.requireHostVisibleSessionMemory();
-        const auto mixed = WorkloadExecution::fromVgf(runtime, loadVgfView(path.string()), options);
+        const auto mixed = workload::Execution::fromVgf(runtime, loadVgfView(path.string()), options);
         mixed->session().configure();
         auto bindings = mixed->session().createBindingSet();
         bindings.bindTensor(mixed->workload().resource(0), {data.getTensor(input).tensor()});
@@ -341,7 +341,7 @@ TEST_F(WorkloadDataGraph, RecordsMaxpoolWithReorderedSparseBindings) {
     auto dispatch = addGraph("test_vgf_graph/maxpool.spvasm");
     dispatch.bindings = {{0, 7, output, {}, vk::DescriptorType::eTensorARM},
                          {2, 3, input, {}, vk::DescriptorType::eTensorARM}};
-    auto execution = prepareStandaloneDataGraph(runtime, dispatch, resources, data);
+    auto execution = workload::prepareStandaloneDataGraph(runtime, dispatch, resources, data);
     ASSERT_TRUE(execution->isPrepared());
     const auto &workload = execution->workload();
     ASSERT_EQ(workload.resourceCount(), 2u);
@@ -377,7 +377,7 @@ TEST_F(WorkloadDataGraph, ReportsSessionMemoryForStandaloneAndVgfDispatches) {
     auto dispatch = addGraph("test_vgf_graph/maxpool.spvasm");
     dispatch.bindings = {{0, 7, output, {}, vk::DescriptorType::eTensorARM},
                          {2, 3, input, {}, vk::DescriptorType::eTensorARM}};
-    const auto execution = prepareStandaloneDataGraph(runtime, dispatch, resources, data);
+    const auto execution = workload::prepareStandaloneDataGraph(runtime, dispatch, resources, data);
     const auto &session = execution->session();
     uint64_t expectedBytes = 0;
     for (uint32_t i = 0; i < session.dataGraphSessionMemoryCount(0); ++i) {
@@ -405,7 +405,7 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
     auto dispatch = addGraph("test_vgf_graph/maxpool.spvasm");
     dispatch.bindings = {{0, 7, output, {}, vk::DescriptorType::eTensorARM},
                          {2, 3, input, {}, vk::DescriptorType::eTensorARM}};
-    const auto standalone = prepareStandaloneDataGraph(runtime, dispatch, resources, data);
+    const auto standalone = workload::prepareStandaloneDataGraph(runtime, dispatch, resources, data);
 
     if (GetParam()) {
         ASSERT_NE(context.device().getDispatcher()->vkCmdBeginDebugUtilsLabelEXT, nullptr);
@@ -558,7 +558,7 @@ TEST_F(OpticalFlowVgfProfiling, PreservesInterleavedCommandAndMemoryAttributionA
     DispatchOpticalFlowData dispatch{search, reference, output};
     dispatch.width = dispatch.height = 64;
     dispatch.gridSize = OpticalFlowGridSize::e4x4;
-    const auto opticalFlow = prepareStandaloneOpticalFlow(runtime, dispatch, data);
+    const auto opticalFlow = workload::prepareStandaloneOpticalFlow(runtime, dispatch, data);
     TempFolder folder("of_vgf_profiling");
     const auto vgf = prepareVgf(folder, {wl::ExecutableKind::Compute, wl::ExecutableKind::Graph,
                                          wl::ExecutableKind::Compute, wl::ExecutableKind::Graph});
@@ -785,7 +785,7 @@ TEST_F(WorkloadDataGraph, DumpsVgfGraphExecutablesInCommandOrder) {
                          {2, 3, input, {}, vk::DescriptorType::eTensorARM}};
     mlsdk::workloadlib::SessionOptions options;
     options.requireHostVisibleSessionMemory();
-    const auto standalone = prepareStandaloneDataGraph(runtime, dispatch, resources, data, options);
+    const auto standalone = workload::prepareStandaloneDataGraph(runtime, dispatch, resources, data, options);
 
     const auto mixed = prepareVgf(folder, {wl::ExecutableKind::Compute, wl::ExecutableKind::Graph,
                                            wl::ExecutableKind::Compute, wl::ExecutableKind::Graph});
@@ -816,13 +816,13 @@ TEST_F(WorkloadDataGraph, DumpsVgfGraphExecutablesInCommandOrder) {
               fileIndex);
 
     // Property helpers must also select a graph after the initial compute segment.
-    EXPECT_NO_THROW(dumpWorkloadGraphDebugDatabase(mixed->session(), 3, folder.relative("debug.bin")));
+    EXPECT_NO_THROW(workload::dumpGraphDebugDatabase(mixed->session(), 3, folder.relative("debug.bin")));
     EXPECT_NO_THROW(
-        dumpWorkloadGraphStatistics(mixed->session(), 1, context.device(), folder.relative("statistics.bin")));
+        workload::dumpGraphStatistics(mixed->session(), 1, context.device(), folder.relative("statistics.bin")));
     const auto ramDirectory = folder.relative("ram");
     ASSERT_TRUE(std::filesystem::create_directory(ramDirectory));
     uint32_t ramIndex = 7;
-    dumpWorkloadGraphSessionRAMs(mixed->session(), 3, context.device(), ramDirectory, ramIndex);
+    workload::dumpGraphSessionRAMs(mixed->session(), 3, context.device(), ramDirectory, ramIndex);
     EXPECT_EQ(ramIndex, 7 + mixed->session().dataGraphSessionMemoryCount(3));
 }
 
@@ -830,13 +830,13 @@ TEST_F(WorkloadDataGraph, BorrowsConstantsAndRecordsRepeatedlyAfterSetupReturns)
     const auto input = addTensor({1, 3, 2, 1}, vk::Format::eR32Sfloat);
     const auto output = addTensor({1, 3, 2, 1}, vk::Format::eR32Sfloat);
     const auto constant = addConstant(0.5F);
-    std::shared_ptr<WorkloadExecution> execution;
+    std::shared_ptr<workload::Execution> execution;
     {
         auto dispatch = addGraph("test_data_graph/add_f32_constant.spvasm");
         dispatch.bindings = {{0, 7, output, {}, vk::DescriptorType::eTensorARM},
                              {2, 3, input, {}, vk::DescriptorType::eTensorARM}};
         dispatch.graphConstants = {constant};
-        execution = prepareStandaloneDataGraph(runtime, dispatch, resources, data);
+        execution = workload::prepareStandaloneDataGraph(runtime, dispatch, resources, data);
     }
     ASSERT_TRUE(execution->isPrepared());
     Compute compute(context);
@@ -860,7 +860,7 @@ TEST_F(WorkloadDataGraph, DescribesConstantsInDispatchOrderWithoutCopyingPayload
     auto dispatch = addGraph("test_data_graph/add_f32_constant.spvasm");
     dispatch.graphConstants = {second, first};
     dispatch.implicitBarrier = false;
-    const auto description = describeStandaloneDataGraph(dispatch, resources, data);
+    const auto description = workload::describeStandaloneDataGraph(dispatch, resources, data);
     EXPECT_FALSE(description.implicitBarrier);
     ASSERT_EQ(description.constants.size(), 2u);
     EXPECT_EQ(description.constants[0].data, resources.get(second).data.data());
@@ -879,7 +879,7 @@ TEST_F(WorkloadDataGraph, DescribesResolvedScalarShapeAndImageAliasStrides) {
     auto dispatch = addGraph("test_data_graph/add_f32_constant.spvasm");
     dispatch.bindings = {{2, 3, scalar, {}, vk::DescriptorType::eTensorARM},
                          {0, 7, alias, {}, vk::DescriptorType::eTensorARM}};
-    const auto description = describeStandaloneDataGraph(dispatch, resources, data);
+    const auto description = workload::describeStandaloneDataGraph(dispatch, resources, data);
     EXPECT_EQ(description.resources[0].resource.tensor.shape, (std::vector<int64_t>{1}));
     EXPECT_EQ(description.resources[1].resource.tensor.stride, (std::vector<int64_t>{128, 32, 4, 4}));
 }
@@ -908,7 +908,7 @@ TEST(WorkloadDataGraphDescription, DescribesBinarySampledMipWithLatestQueuedLayo
 
     DispatchDataGraphBinaryData dispatch{RawDataId{0}};
     dispatch.bindings = {{3, 5, input, 1u, vk::DescriptorType::eCombinedImageSampler}};
-    const auto description = describeDataGraphBinary(dispatch, data, compute);
+    const auto description = workload::describeDataGraphBinary(dispatch, data, compute);
 
     EXPECT_EQ(description.module.codeKind, wl::ModuleCodeKind::ExternalDataGraphBinary);
     ASSERT_EQ(description.resources.size(), 1u);
@@ -926,13 +926,13 @@ TEST(WorkloadDataGraphDescription, RejectsNonSpirvAndMissingCode) {
     ShaderInfo shader{};
     shader.shaderType = ShaderType::GLSL;
     DispatchDataGraphData dispatch(resources.addShader(shader));
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
     shader.shaderType = ShaderType::SPIR_V;
     dispatch.graphShader = resources.addShader(shader);
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
     shader.src = std::make_shared<const std::vector<uint32_t>>();
     dispatch.graphShader = resources.addShader(shader);
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
 }
 
 TEST(WorkloadDataGraphDescription, RejectsNonTensorBindingsAndMismatchedDescriptors) {
@@ -944,15 +944,15 @@ TEST(WorkloadDataGraphDescription, RejectsNonTensorBindingsAndMismatchedDescript
     shader.src = std::make_shared<const std::vector<uint32_t>>(1, 0);
     DispatchDataGraphData dispatch(resources.addShader(shader));
     dispatch.bindings = {{0, 0, BufferId{0}, {}, vk::DescriptorType::eStorageBuffer}};
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
     dispatch.bindings = {{0, 0, TensorId{0}, {}, vk::DescriptorType::eStorageImage}};
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
     dispatch.bindings = {{0, 0, ImageId{0}, {}, vk::DescriptorType::eStorageImage}};
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
     dispatch.bindings = {{0, 0, ImageId{0}, {}, vk::DescriptorType::eCombinedImageSampler}};
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
     dispatch.bindings = {{0, 0, ImageId{0}, {}, vk::DescriptorType::eTensorARM}};
-    EXPECT_THROW(describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
+    EXPECT_THROW(workload::describeStandaloneDataGraph(dispatch, resources, data), std::runtime_error);
 }
 
 } // namespace

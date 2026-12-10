@@ -53,7 +53,8 @@ TEST(WorkloadOpticalFlow, ReportsAllEmulatedSessionAllocations) {
     dispatch.width = 64;
     dispatch.height = 64;
     dispatch.gridSize = OpticalFlowGridSize::e4x4;
-    const auto execution = prepareStandaloneOpticalFlow(std::make_shared<WorkloadRuntime>(context), dispatch, data);
+    const auto execution =
+        workload::prepareStandaloneOpticalFlow(std::make_shared<workload::Runtime>(context), dispatch, data);
 
     const auto &session = execution->session();
     uint64_t expectedBytes = 0;

@@ -16,7 +16,7 @@ using namespace mlsdk::scenariorunner;
 namespace wl = mlsdk::workloadlib;
 
 TEST(VgfMemoryPlan, CombinesPeerRequirementsAcrossDispatches) {
-    VgfMemoryPlan plan;
+    workload::VgfMemoryPlan plan;
     plan.addAliasPeer({{64, 16, 0b1100}}, 128, 0);
     plan.addAliasPeer({{256, 64, 0b1010}}, 128, 64);
     plan.addAliasPeer({{32, 128, 0b1000}}, 256, 0);
@@ -28,7 +28,7 @@ TEST(VgfMemoryPlan, CombinesPeerRequirementsAcrossDispatches) {
 }
 
 TEST(VgfMemoryPlan, ChecksEffectiveOffsetsAndPreservesPlanOnFailure) {
-    VgfMemoryPlan plan;
+    workload::VgfMemoryPlan plan;
     plan.addAliasPeer({{16, 8, 1}}, 3, 5);
     const auto before = plan.requirements();
     EXPECT_THROW(plan.addAliasPeer({{16, 8, 1}}, 3, 4), std::invalid_argument);
@@ -43,7 +43,7 @@ TEST(VgfMemoryPlan, ChecksEffectiveOffsetsAndPreservesPlanOnFailure) {
 }
 
 TEST(VgfMemoryPlan, RejectsRequiredDedicatedAllocationsButAllowsPreferences) {
-    VgfMemoryPlan plan;
+    workload::VgfMemoryPlan plan;
     wl::AliasPeerMemoryRequirements peer{{64, 16, 1}, true, false};
     plan.addAliasPeer(peer, 0, 0);
     peer.requiresDedicatedAllocation = true;
@@ -52,7 +52,7 @@ TEST(VgfMemoryPlan, RejectsRequiredDedicatedAllocationsButAllowsPreferences) {
 }
 
 TEST(VgfMemoryPlan, MergesPeerRequirementsWithExistingBackingBeforeAllocation) {
-    VgfMemoryPlan plan;
+    workload::VgfMemoryPlan plan;
     plan.addAliasPeer({{400, 16, 0b1100}}, 0, 0);
     ResourceMemoryManager backing;
     backing.updateMemSize(512);
@@ -64,7 +64,7 @@ TEST(VgfMemoryPlan, MergesPeerRequirementsWithExistingBackingBeforeAllocation) {
     EXPECT_THROW(plan.backingRegion(backing, 0), std::logic_error);
 
     // Applying another dispatch can enlarge the same group before allocation.
-    VgfMemoryPlan later;
+    workload::VgfMemoryPlan later;
     later.addAliasPeer({{128, 64, 0b1000}}, 512, 64);
     later.apply(backing);
     EXPECT_EQ(backing.getMemSize(), 704u);
@@ -75,8 +75,8 @@ TEST(VgfMemoryPlan, RejectsEmptyOrIncompatiblePlansWithoutChangingBacking) {
     ResourceMemoryManager backing;
     backing.updateMemSize(64);
     backing.updateMemType(1);
-    EXPECT_THROW(VgfMemoryPlan{}.apply(backing), std::logic_error);
-    VgfMemoryPlan plan;
+    EXPECT_THROW(workload::VgfMemoryPlan{}.apply(backing), std::logic_error);
+    workload::VgfMemoryPlan plan;
     plan.addAliasPeer({{128, 16, 2}}, 0, 0);
     EXPECT_THROW(plan.apply(backing), std::invalid_argument);
     EXPECT_EQ(backing.getMemSize(), 64u);

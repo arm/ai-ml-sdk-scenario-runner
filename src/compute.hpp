@@ -23,7 +23,9 @@ namespace mlsdk::scenariorunner {
 
 struct PipelineBarrierData;
 struct FrameBoundaryData;
-class WorkloadExecution;
+namespace workload {
+class Execution;
+}
 
 /// \brief Image attachment used by a graphics dispatch
 struct GraphicsDispatchAttachment {
@@ -66,12 +68,12 @@ class Compute {
     /// The execution remains owned across command-buffer resets and repeats.
     /// Register timestamps around this call, as for legacy dispatches. Profile
     /// describes the whole command; executable-level VGF profiling is separate.
-    void registerWorkloadExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
+    void registerWorkloadExecution(std::shared_ptr<workload::Execution> execution, const std::string &debugName,
                                    ProfiledCommand profile, bool implicitBarrier);
 
     /// Register a standalone workload with timestamps around its complete command.
     /// VGF uses executable-level profiling through registerVgfExecution().
-    void registerProfiledWorkloadExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
+    void registerProfiledWorkloadExecution(std::shared_ptr<workload::Execution> execution, const std::string &debugName,
                                            ProfiledCommand profile, bool implicitBarrier,
                                            vk::PipelineStageFlagBits2 stage, uint32_t &nQueries);
 
@@ -79,7 +81,7 @@ class Compute {
     /// order. Reserves two queries per executable in the scenario query pool.
     /// WL owns internal dependencies. The optional SR boundary barrier follows
     /// the complete recording, including WL image-layout restoration.
-    void registerVgfExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
+    void registerVgfExecution(std::shared_ptr<workload::Execution> execution, const std::string &debugName,
                               uint32_t &nQueries, bool implicitBarrier);
 
     struct PipelineCreateArguments {
@@ -223,13 +225,13 @@ class Compute {
     struct PopDebugMarker {};
 
     struct WorkloadDispatch {
-        std::shared_ptr<WorkloadExecution> execution;
+        std::shared_ptr<workload::Execution> execution;
         ProfiledCommand profile;
         const std::string &nameForExecutable(uint32_t) const { return profile.name; }
     };
 
     struct VgfDispatch {
-        std::shared_ptr<WorkloadExecution> execution;
+        std::shared_ptr<workload::Execution> execution;
         std::vector<ProfiledCommand> profiles;
         uint32_t firstQuery;
         bool implicitBarrier;

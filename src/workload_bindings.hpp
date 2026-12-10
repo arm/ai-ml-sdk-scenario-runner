@@ -12,7 +12,7 @@
 
 #include <optional>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 workloadlib::ResourceRequirements imageRequirements(const Image &image, const TypedBinding &binding,
                                                     vk::ImageLayout layout, vk::ImageUsageFlags usage = {});
@@ -20,10 +20,10 @@ workloadlib::ResourceRequirements imageRequirements(const Image &image, const Ty
 /// Binds existing SR objects without allocating or transferring ownership.
 /// Each feature adapter resolves its own ResourceView explicitly: VGF public
 /// indices and standalone descriptor locations are different namespaces.
-class WorkloadBindings {
+class Bindings {
   public:
-    explicit WorkloadBindings(const DataManager &resources) : _resources(resources) {}
-    ~WorkloadBindings() = default;
+    explicit Bindings(const DataManager &resources) : _resources(resources) {}
+    ~Bindings() = default;
 
     /// Apply runtime tensor/image tiling before configuring the session; buffers need no selection.
     void setResourceTiling(workloadlib::Session &session, workloadlib::ResourceView resource,
@@ -47,4 +47,4 @@ class WorkloadBindings {
     const DataManager &_resources;
 };
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

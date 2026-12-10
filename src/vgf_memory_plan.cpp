@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 void VgfMemoryPlan::addResource(const vk::MemoryRequirements &memory, vk::DeviceSize offset,
                                 bool requiresDedicatedAllocation) {
@@ -50,4 +50,4 @@ workloadlib::BoundMemoryInfo VgfMemoryPlan::backingRegion(const ResourceMemoryMa
     return {*backing.getDeviceMemory(), regionBase, backing.getMemSize() - regionBase};
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

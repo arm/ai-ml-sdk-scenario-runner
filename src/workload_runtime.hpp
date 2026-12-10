@@ -8,21 +8,21 @@
 
 #include "mlworkloadlib/context.hpp"
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 /// Scenario-scoped bridge to workload-lib. Borrows the existing device and
 /// queue zero from SR's selected family; does not select or create a device.
 /// The SR Context must outlive this object and all dependent executions.
-class WorkloadRuntime {
+class Runtime {
   public:
-    explicit WorkloadRuntime(const Context &context);
-    ~WorkloadRuntime() = default;
+    explicit Runtime(const Context &context);
+    ~Runtime() = default;
 
     // Keep a stable address: sessions borrow the context and its queue wrapper.
-    WorkloadRuntime(const WorkloadRuntime &) = delete;
-    WorkloadRuntime &operator=(const WorkloadRuntime &) = delete;
-    WorkloadRuntime(WorkloadRuntime &&) = delete;
-    WorkloadRuntime &operator=(WorkloadRuntime &&) = delete;
+    Runtime(const Runtime &) = delete;
+    Runtime &operator=(const Runtime &) = delete;
+    Runtime(Runtime &&) = delete;
+    Runtime &operator=(Runtime &&) = delete;
 
     workloadlib::Context &context() { return _context; }
 
@@ -32,4 +32,4 @@ class WorkloadRuntime {
     workloadlib::Context _context;
 };
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

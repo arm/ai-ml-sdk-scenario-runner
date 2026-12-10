@@ -9,9 +9,9 @@
 
 #include <vector>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 
 /// Copy SR specialization constants into Workload Library's byte representation.
-workloadlib::SpecializationInfo workloadSpecializationInfo(const std::vector<SpecializationConstant> &constants);
+workloadlib::SpecializationInfo specializationInfo(const std::vector<SpecializationConstant> &constants);
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

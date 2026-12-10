@@ -71,7 +71,8 @@ void main() {
     // Descriptor locations and SR resource IDs are independent of public indices.
     dispatch.bindings = {{1, 9, output, std::nullopt, vk::DescriptorType::eStorageBuffer},
                          {1, 3, input, std::nullopt, vk::DescriptorType::eStorageBuffer}};
-    auto execution = prepareComputeExecution(std::make_shared<WorkloadRuntime>(context), resources, shader, dispatch);
+    auto execution =
+        workload::prepareComputeExecution(std::make_shared<workload::Runtime>(context), resources, shader, dispatch);
     ASSERT_TRUE(execution->isPrepared());
 
     Compute compute(context);
@@ -142,8 +143,8 @@ void main() {
     for (const auto layout : {vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral}) {
         SCOPED_TRACE(vk::to_string(layout));
         image.transitionLayout(context, layout);
-        auto execution =
-            prepareComputeExecution(std::make_shared<WorkloadRuntime>(context), resources, shader, dispatch);
+        auto execution = workload::prepareComputeExecution(std::make_shared<workload::Runtime>(context), resources,
+                                                           shader, dispatch);
         ASSERT_EQ(execution->workload().resourceCount(), 3u);
         ASSERT_EQ(execution->workload().resource(0).requirements().asImage().requiredLayout(), layout);
         EXPECT_EQ(execution->workload().resource(2).requirements().asImage().requiredLayout(), layout);
@@ -177,7 +178,7 @@ TEST(ComputeWorkload, ValidatesSuppliedPushDataWithoutPushRange) {
                                              ShaderStage::Compute);
     ASSERT_TRUE(spirv.first.empty()) << spirv.first;
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    const auto runtime = std::make_shared<WorkloadRuntime>(context);
+    const auto runtime = std::make_shared<workload::Runtime>(context);
     DataManager resources;
     resources.createRawData(RawDataId{0}, {"invalid_push", invalidPath});
     resources.createRawData(RawDataId{1}, {"valid_push", validPath});
@@ -187,10 +188,10 @@ TEST(ComputeWorkload, ValidatesSuppliedPushDataWithoutPushRange) {
     shader.src = std::make_shared<const std::vector<uint32_t>>(std::move(spirv.second));
     DispatchComputeData dispatch{ShaderId{0}};
     dispatch.pushData = RawDataId{0};
-    EXPECT_THROW(prepareComputeExecution(runtime, resources, shader, dispatch), std::runtime_error);
+    EXPECT_THROW(workload::prepareComputeExecution(runtime, resources, shader, dispatch), std::runtime_error);
     // A valid payload is parsed but not uploaded when the shader has no range.
     dispatch.pushData = RawDataId{1};
-    EXPECT_NO_THROW(prepareComputeExecution(runtime, resources, shader, dispatch));
+    EXPECT_NO_THROW(workload::prepareComputeExecution(runtime, resources, shader, dispatch));
 }
 
 TEST(ComputeWorkload, RecordsShortPushPayloadWithinDeclaredRange) {
@@ -230,7 +231,8 @@ void main() {
     DispatchComputeData dispatch{ShaderId{0}};
     dispatch.pushData = push;
     dispatch.bindings = {{0, 0, output, std::nullopt, vk::DescriptorType::eStorageBuffer}};
-    auto execution = prepareComputeExecution(std::make_shared<WorkloadRuntime>(context), resources, shader, dispatch);
+    auto execution =
+        workload::prepareComputeExecution(std::make_shared<workload::Runtime>(context), resources, shader, dispatch);
     Compute compute(context);
     compute.registerWorkloadExecution(execution, "partial_push", {"ComputeDispatch", "partial_push"}, true);
     compute.submitAndWaitOnFence();

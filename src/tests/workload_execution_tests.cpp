@@ -27,7 +27,7 @@ wl::Workload makeWorkload() {
 
 TEST(WorkloadExecution, PropagatesFactoryFailure) {
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    auto runtime = std::make_shared<WorkloadRuntime>(context);
+    auto runtime = std::make_shared<workload::Runtime>(context);
     struct FactoryFailure {};
     int calls = 0;
     const auto factory = [&]() -> wl::Workload {
@@ -35,18 +35,18 @@ TEST(WorkloadExecution, PropagatesFactoryFailure) {
         throw FactoryFailure{};
     };
 
-    EXPECT_THROW((WorkloadExecution{runtime, factory}), FactoryFailure);
+    EXPECT_THROW((workload::Execution{runtime, factory}), FactoryFailure);
     EXPECT_EQ(calls, 1);
     EXPECT_EQ(runtime.use_count(), 1);
 }
 
 TEST(WorkloadExecution, RejectsMissingRuntime) {
-    EXPECT_THROW((WorkloadExecution{nullptr, makeWorkload}), std::invalid_argument);
+    EXPECT_THROW((workload::Execution{nullptr, makeWorkload}), std::invalid_argument);
 }
 
 TEST(WorkloadExecution, ConstructsOnceAndRetainsWrappedRuntime) {
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
-    auto runtime = std::make_shared<WorkloadRuntime>(context);
+    auto runtime = std::make_shared<workload::Runtime>(context);
     const auto wrapped = runtime->context().contextView();
     EXPECT_EQ(*wrapped.instance.get(), *context.instance());
     EXPECT_EQ(*wrapped.physicalDevice.get(), *context.physicalDevice());
@@ -54,13 +54,13 @@ TEST(WorkloadExecution, ConstructsOnceAndRetainsWrappedRuntime) {
     EXPECT_EQ(wrapped.queueFamilyIndex, context.familyQueueIdx());
     EXPECT_EQ(*wrapped.queue.get(), *context.device().getQueue(context.familyQueueIdx(), 0));
 
-    std::weak_ptr<WorkloadRuntime> retained = runtime;
+    std::weak_ptr<workload::Runtime> retained = runtime;
     {
         int calls = 0;
-        WorkloadExecution execution{runtime, [&] {
-                                        ++calls;
-                                        return makeWorkload();
-                                    }};
+        workload::Execution execution{runtime, [&] {
+                                          ++calls;
+                                          return makeWorkload();
+                                      }};
         runtime.reset();
 
         EXPECT_EQ(calls, 1);

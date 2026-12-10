@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <utility>
 
-namespace mlsdk::scenariorunner {
+namespace mlsdk::scenariorunner::workload {
 namespace {
 
 workloadlib::ResourceRequirements resourceRequirements(const DataManager &resources, const TypedBinding &binding) {
@@ -71,7 +71,7 @@ workloadlib::ComputeShaderDescription computeDescription(const DataManager &reso
     // There is only one executable. SR supplies the optional trailing dependency.
     description.implicitBarrier = false;
 
-    description.specializationInfo = workloadSpecializationInfo(shader.specializationConstants);
+    description.specializationInfo = specializationInfo(shader.specializationConstants);
     for (const auto &binding : dispatch.bindings) {
         description.resources.push_back({{},
                                          binding.set,
@@ -84,16 +84,15 @@ workloadlib::ComputeShaderDescription computeDescription(const DataManager &reso
 
 } // namespace
 
-std::shared_ptr<WorkloadExecution> prepareComputeExecution(std::shared_ptr<WorkloadRuntime> runtime,
-                                                           const DataManager &resources, const ShaderInfo &shader,
-                                                           const DispatchComputeData &dispatch,
-                                                           workloadlib::SessionOptions options) {
+std::shared_ptr<Execution> prepareComputeExecution(std::shared_ptr<Runtime> runtime, const DataManager &resources,
+                                                   const ShaderInfo &shader, const DispatchComputeData &dispatch,
+                                                   workloadlib::SessionOptions options) {
     auto description = computeDescription(resources, shader, dispatch);
-    auto execution = std::make_shared<WorkloadExecution>(
+    auto execution = std::make_shared<Execution>(
         std::move(runtime), [&] { return workloadlib::Workload::fromComputeShader(std::move(description)); }, options);
     auto &session = execution->session();
     const auto &workload = execution->workload();
-    const WorkloadBindings adapter(resources);
+    const Bindings adapter(resources);
     // Standalone descriptions expose one public resource per supplied binding,
     // in the same order, even when multiple bindings refer to the same SR object.
     for (uint32_t index = 0; index < workload.resourceCount(); ++index) {
@@ -120,4 +119,4 @@ std::shared_ptr<WorkloadExecution> prepareComputeExecution(std::shared_ptr<Workl
     return execution;
 }
 
-} // namespace mlsdk::scenariorunner
+} // namespace mlsdk::scenariorunner::workload

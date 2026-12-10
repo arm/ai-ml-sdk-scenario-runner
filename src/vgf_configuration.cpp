@@ -118,6 +118,8 @@ bool hasGraphBinding(const workloadlib::Workload &workload, uint32_t resourceInd
 }
 } // namespace
 
+namespace workload {
+
 std::optional<vk::DeviceSize> vgfAliasPeerOffset(workloadlib::ResourceKind kind, const ResourceMemoryManager &backing) {
     if (kind == workloadlib::ResourceKind::Tensor) {
         return backing.getSubresourceOffset();
@@ -186,7 +188,7 @@ void applyVgfAliasMemoryRequirements(const VgfBindings &adapter, const workloadl
     }
 }
 
-void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
+void configureVgfExecutables(Execution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
                              const ResourceManager &resources) {
     auto &session = execution.session();
     for (const auto executable : execution.workload().executables()) {
@@ -214,20 +216,19 @@ void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, c
         }
         // The direct compute-segment path uses SR settings, including shader
         // defaults and a zero push range, rather than the imported VGF values.
-        session.setSpecializationInfo(executable, workloadSpecializationInfo(shader.specializationConstants));
+        session.setSpecializationInfo(executable, specializationInfo(shader.specializationConstants));
         session.setPushConstantSize(executable, shader.pushConstantsSize);
     }
 }
 
-void bindVgfDataGraphBinaries(WorkloadExecution &execution, const DispatchVgfData &dispatch,
-                              const DataManager &resources) {
+void bindVgfDataGraphBinaries(Execution &execution, const DispatchVgfData &dispatch, const DataManager &resources) {
     for (const auto &[index, selection] : dispatch.dataGraphBinaries) {
         bindDataGraphBinary(execution.session(), execution.workload().executable(index), selection, resources);
     }
 }
 
-void bindVgfPushConstants(WorkloadExecution &execution, workloadlib::BindingSet &bindings,
-                          const DispatchVgfData &dispatch, const DataManager &resources) {
+void bindVgfPushConstants(Execution &execution, workloadlib::BindingSet &bindings, const DispatchVgfData &dispatch,
+                          const DataManager &resources) {
     if (&bindings.workload() != &execution.workload()) {
         throw std::invalid_argument("VGF push bindings belong to a different workload");
     }
@@ -245,5 +246,7 @@ void bindVgfPushConstants(WorkloadExecution &execution, workloadlib::BindingSet 
         bindings.bindPushConstants(executable, bytes);
     }
 }
+
+} // namespace workload
 
 } // namespace mlsdk::scenariorunner
