@@ -25,7 +25,6 @@ extensions = [
     "sphinx_rtd_theme",
     "sphinx.ext.autosectionlabel",
     "myst_parser",
-    "sphinxcontrib.plantuml",
 ]
 
 # Disable superfluous warnings
@@ -45,7 +44,6 @@ html_theme = "sphinx_rtd_theme"
 
 tags.add("WITH_BASE_MD")
 
-plantuml_output_format = "svg_img"
 
 # Contain long API declarations and wrap inline identifiers.
 html_static_path = ["_static"]

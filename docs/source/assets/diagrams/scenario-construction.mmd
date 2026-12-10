@@ -1,0 +1,16 @@
+sequenceDiagram
+  participant caller as Caller
+  participant factory as JSON factory
+  participant builder as Builder
+  participant scenario as Scenario
+  alt JSON (CLI or API)
+    caller->>factory: make(...)
+    factory->>builder: resources, then<br/>commands
+    factory->>builder: build(options)
+  else Native C++ / Python
+    caller->>builder: resources, then<br/>commands
+    caller->>builder: build(options)
+  end
+  builder->>scenario: consume definition
+  scenario->>scenario: create context/resources<br/>initialize inputs<br/>prepare pipelines/commands
+  scenario-->>caller: ready Scenario

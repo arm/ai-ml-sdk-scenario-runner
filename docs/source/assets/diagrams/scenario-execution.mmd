@@ -1,0 +1,29 @@
+sequenceDiagram
+  accTitle: Scenario recording, submission and results
+  accDescr: Each run iteration optionally resets prior state, optionally records and submits Vulkan® commands when not dry, and collects profiling. After iterations the scenario saves its cache, non-dry outputs and CPU counters, then returns.
+  participant app as Application
+  participant scenario as Scenario
+  participant compute as Compute
+  participant device as Queue/device<br/>Vulkan®
+  app->>scenario: run(repeatCount,<br/>dryRun)
+  loop each iteration
+    opt if previously run
+      scenario->>compute: reset pool / fence
+      scenario->>scenario: reset selected<br/>layout tracking
+    end
+    opt non-dry execution
+      scenario->>compute: record / submit / wait
+      compute->>compute: record ordered<br/>dispatches / barriers
+      Note over compute,device: Frame boundaries may<br/>submit and wait<br/>during recording
+      compute->>device: submit final buffer
+      compute->>device: wait for fence
+      device-->>compute: complete
+    end
+    scenario->>scenario: collect profiling
+  end
+  scenario->>scenario: save cache
+  opt non-dry results
+    scenario->>scenario: store outputs<br/>and dumps
+  end
+  scenario->>scenario: save CPU counters
+  scenario-->>app: return

@@ -1,0 +1,22 @@
+flowchart TB
+  view[VGF dispatch<br/>and retained view]:::data --> select[Select executor before<br/>resource setup]:::sdk
+  select --> eligible{Eligible for<br/>Workload Library?}:::condition
+  eligible -->|yes| imported[Import complete VGF workload]:::sdk
+  imported --> configure[Map scenario bindings<br/>to public resources<br/>Configure executables and session<br/>Include alias-peer<br/>memory requirements]:::sdk
+  configure --> allocation[Allocate SR external resources]:::sdk
+  allocation --> bind[Bind external resources<br/>alias metadata and push payloads]:::sdk
+  bind --> execution[Prepare and register one execution<br/>to record segments in order<br/>with per-executable profiling]:::sdk
+  eligible -->|retained legacy case| expand[Expand internal SR resources<br/>Create runtime wrappers and<br/>finalize resource metadata]:::sdk
+  expand --> resolve[Resolve and validate all segments:<br/>model-resource table indices<br/>to SR resource IDs;<br/>emit descriptor bindings]:::sdk
+  resolve --> allocateLegacy[Allocate shared backing]:::sdk
+  allocateLegacy --> segment[Next segment in sequence order]:::sdk
+  segment --> mapping[Use pre-resolved<br/>descriptor bindings]:::sdk
+  mapping --> kind{Module kind?}:::condition
+  kind -->|graph| graphPipeline[Create graph module or experimental<br/>binary pipeline/session]:::sdk
+  kind -->|compute| compute[Select substitution or embedded code;<br/>create compute pipeline]:::sdk
+  graphPipeline --> register[Register segment dispatch<br/>with Compute]:::sdk
+  compute --> register
+  register --> more{More segments?}:::condition
+  more -->|yes| segment
+  more -->|no| ready[Ready to record<br/>segments in sequence order]:::sdk
+  execution --> ready
