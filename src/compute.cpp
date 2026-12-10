@@ -127,6 +127,15 @@ void Compute::registerWorkloadExecution(std::shared_ptr<WorkloadExecution> execu
     }
 }
 
+void Compute::registerProfiledWorkloadExecution(std::shared_ptr<WorkloadExecution> execution,
+                                                const std::string &debugName, ProfiledCommand profile,
+                                                bool implicitBarrier, vk::PipelineStageFlagBits2 stage,
+                                                uint32_t &nQueries) {
+    registerWriteTimestamp(nQueries++, stage);
+    registerWorkloadExecution(std::move(execution), debugName, std::move(profile), implicitBarrier);
+    registerWriteTimestamp(nQueries++, stage);
+}
+
 void Compute::registerVgfExecution(std::shared_ptr<WorkloadExecution> execution, const std::string &debugName,
                                    uint32_t &nQueries, bool implicitBarrier) {
     if (!execution || !execution->isPrepared()) {

@@ -45,6 +45,7 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     vgf_memory_plan.cpp
     vgf_view.cpp
     workload_bindings.cpp
+    workload_configuration.cpp
     workload_compute.cpp
     workload_data_graph.cpp
     workload_execution.cpp

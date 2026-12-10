@@ -29,7 +29,6 @@
 #include "vgf_binding_map.hpp"
 #include "vgf_bindings.hpp"
 #include "vgf_configuration.hpp"
-#include "vgf_memory_plan.hpp"
 #include "workload_compute.hpp"
 #include "workload_data_graph.hpp"
 #include "workload_execution.hpp"
@@ -84,23 +83,24 @@ class ScenarioImpl final : public Scenario {
     ScenarioImpl(const ScenarioOptions &opts, detail::ScenarioBuildData buildData);
 
     void runIteration(int iteration, int repeatCount, bool dryRun);
-    void createComputePipeline(const DispatchComputeData &dispatchCompute, uint32_t &nQueries);
-    void prepareLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
-                                  const LegacyVgfBindings &bindings);
-    void createDataGraphBinaryPipeline(const DispatchDataGraphBinaryData &dispatchDataGraphBinary, uint32_t &nQueries);
-    void createDataGraphPipeline(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries);
+    void setupComputeDispatch(const DispatchComputeData &dispatchCompute, uint32_t &nQueries);
+    void setupLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
+                                const LegacyVgfBindings &bindings);
+    void setupDataGraphBinaryDispatch(const DispatchDataGraphBinaryData &dispatchDataGraphBinary, uint32_t &nQueries);
+    void setupDataGraphDispatch(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries);
     template <typename Dispatch, typename Prepare>
-    void registerStandaloneGraph(const Dispatch &dispatch, const std::string &pipelineName, uint32_t &nQueries,
-                                 Prepare prepare);
-    void createFragmentPipeline(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries);
-    void createOpticalFlowPipeline(const DispatchOpticalFlowData &dispatchOpticalFlow, uint32_t &nQueries);
-    void prepareLegacyVgfSegment(uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
-                                 const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
-                                 const ExternalDataGraphBinary *binaryData, uint32_t &nQueries);
+    void setupStandaloneWorkload(const Dispatch &dispatch, const std::string &pipelineName,
+                                 const workloadlib::SessionOptions &options, ProfiledCommand profile,
+                                 vk::PipelineStageFlagBits2 stage, uint32_t &nQueries, Prepare prepare);
+    void setupFragmentDispatch(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries);
+    void setupOpticalFlowDispatch(const DispatchOpticalFlowData &dispatchOpticalFlow, uint32_t &nQueries);
+    void setupLegacyVgfSegment(uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
+                               const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
+                               const ExternalDataGraphBinary *binaryData, uint32_t &nQueries);
     void initializeResourceData();
     void selectVgfExecutionPaths();
     void setupLegacyVgfResources();
-    void prepareVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries);
+    void setupVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries);
     std::optional<Tiling> resolveAliasedTiling(MemoryResourceId resource) const;
     void importVgfWorkloads();
     void configureVgfWorkloads();
@@ -162,6 +162,13 @@ template <typename... Functions> struct Overloaded : Functions... {
 };
 
 template <typename... Functions> Overloaded(Functions...) -> Overloaded<Functions...>;
+
+void throwIfWorkloadCacheMiss(const vk::SystemError &error, bool failOnCompileRequired,
+                              const std::string &cacheMissMessage) {
+    if (failOnCompileRequired && error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
+        throw std::runtime_error(cacheMissMessage);
+    }
+}
 
 bool wasApplicationPipelineCacheHit(const workloadlib::PipelineCreationReport &report) {
     const auto requiredFlags = vk::PipelineCreationFeedbackFlagBits::eValid |
@@ -534,10 +541,7 @@ void ScenarioImpl::selectVgfExecutionPaths() {
             }
         }
         for (const auto &group : groups) {
-            for (const auto resource : group.second) {
-                detail::validateMemoryGroupResource(_resources, resource);
-            }
-            _groupManager.mergeResourceGroups(group.second);
+            detail::mergeResourceGroupsChecked(_groupManager, _resources, group.second);
         }
     }
 
@@ -587,10 +591,7 @@ void ScenarioImpl::setupLegacyVgfResources() {
             }
         }
         for (const auto &group : groups) {
-            for (const auto resource : group.second) {
-                detail::validateMemoryGroupResource(_resources, resource);
-            }
-            _groupManager.mergeResourceGroups(group.second);
+            detail::mergeResourceGroupsChecked(_groupManager, _resources, group.second);
         }
     }
 }
@@ -658,29 +659,15 @@ void ScenarioImpl::configureVgfWorkloads() {
         try {
             execution->session().configure();
         } catch (const vk::SystemError &error) {
-            if (options.failOnCompileRequired &&
-                error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
-                throw std::runtime_error("Pipeline cache miss for VGF workload: " + dispatch->debugName);
-            }
+            throwIfWorkloadCacheMiss(error, options.failOnCompileRequired,
+                                     "Pipeline cache miss for VGF workload: " + dispatch->debugName);
             throw;
         }
         for (const auto executable : execution->workload().executables()) {
             checkWorkloadPipelineCache(execution->session(), executable,
                                        dispatch->debugName + '/' + std::string(executable.name()));
         }
-        std::unordered_map<ResourceMemoryManager *, VgfMemoryPlan> plans;
-        for (const auto &peer : adapter.aliasMemoryRequirements(execution->session())) {
-            const auto backing = _groupManager.getMemoryManager(peer.resource);
-            // Image-backed tensors start at the image's subresource offset;
-            // other peers retain the legacy allocation-relative zero placement.
-            const auto offset = vgfAliasPeerOffset(peer.peer.requirements().kind(), *backing).value_or(0);
-            plans[backing.get()].addAliasPeer(peer.requirements, 0, offset);
-        }
-        // Each plan updates independent backing; iteration order is irrelevant.
-        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
-        for (const auto &[backing, plan] : plans) {
-            plan.apply(*backing);
-        }
+        applyVgfAliasMemoryRequirements(adapter, execution->session(), _groupManager);
     }
 }
 
@@ -884,7 +871,7 @@ void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindi
     uint32_t nQueries = 0;
     size_t commandIndex = 0;
     const auto setupCommand = Overloaded{
-        [&](const DispatchComputeData &data) { createComputePipeline(data, nQueries); },
+        [&](const DispatchComputeData &data) { setupComputeDispatch(data, nQueries); },
         [&](const PipelineBarrierData &data) {
             std::vector<std::pair<const Image *, vk::ImageLayout>> imageLayouts;
             for (const auto id : data.imageBarriers) {
@@ -901,15 +888,15 @@ void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindi
         },
         [&](const DispatchVgfData &data) {
             if (_legacyVgfDispatches.count(&data)) {
-                prepareLegacyVgfDispatch(data, nQueries, resolvedBindings.at(commandIndex));
+                setupLegacyVgfDispatch(data, nQueries, resolvedBindings.at(commandIndex));
             } else {
-                prepareVgfDispatch(data, nQueries);
+                setupVgfDispatch(data, nQueries);
             }
         },
-        [&](const DispatchDataGraphBinaryData &data) { createDataGraphBinaryPipeline(data, nQueries); },
-        [&](const DispatchDataGraphData &data) { createDataGraphPipeline(data, nQueries); },
-        [&](const DispatchFragmentData &data) { createFragmentPipeline(data, nQueries); },
-        [&](const DispatchOpticalFlowData &data) { createOpticalFlowPipeline(data, nQueries); },
+        [&](const DispatchDataGraphBinaryData &data) { setupDataGraphBinaryDispatch(data, nQueries); },
+        [&](const DispatchDataGraphData &data) { setupDataGraphDispatch(data, nQueries); },
+        [&](const DispatchFragmentData &data) { setupFragmentDispatch(data, nQueries); },
+        [&](const DispatchOpticalFlowData &data) { setupOpticalFlowDispatch(data, nQueries); },
         [&](const FrameBoundaryData &data) {
             if (_ctx._optionals.mark_boundary) {
                 _compute.registerFrameBoundary(data, _dataManager);
@@ -973,32 +960,22 @@ void ScenarioImpl::registerAliasedLayoutTransitions(const std::vector<TypedBindi
     }
 }
 
-void ScenarioImpl::createComputePipeline(const DispatchComputeData &dispatchCompute, uint32_t &nQueries) {
+void ScenarioImpl::setupComputeDispatch(const DispatchComputeData &dispatchCompute, uint32_t &nQueries) {
     registerAliasedLayoutTransitions(dispatchCompute.bindings);
     const auto &shaderInfo = getShader(dispatchCompute.shader);
     const auto options = workloadSessionOptions();
 
     PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + shaderInfo.debugName, "Pipeline Setup");
-    std::shared_ptr<WorkloadExecution> execution;
-    try {
-        execution = prepareComputeExecution(workloadRuntime(), _dataManager, shaderInfo, dispatchCompute, options);
-    } catch (const vk::SystemError &error) {
-        if (options.failOnCompileRequired &&
-            error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
-            throw std::runtime_error("Pipeline cache miss for pipeline: " + shaderInfo.debugName);
-        }
-        throw;
-    }
-    checkWorkloadPipelineCache(execution->session(), execution->workload().executable(0), shaderInfo.debugName);
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eComputeShader);
-    _compute.registerWorkloadExecution(std::move(execution), dispatchCompute.debugName,
-                                       {"ComputeDispatch", dispatchCompute.computeDispatch.profileName},
-                                       dispatchCompute.implicitBarrier);
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eComputeShader);
+    const auto prepare = [&](const auto &sessionOptions) {
+        return prepareComputeExecution(workloadRuntime(), _dataManager, shaderInfo, dispatchCompute, sessionOptions);
+    };
+    setupStandaloneWorkload(dispatchCompute, shaderInfo.debugName, options,
+                            {"ComputeDispatch", dispatchCompute.computeDispatch.profileName},
+                            vk::PipelineStageFlagBits2::eComputeShader, nQueries, prepare);
     mlsdk::logging::debug("Shader Pipeline: " + shaderInfo.debugName + " created");
 }
 
-void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries) {
+void ScenarioImpl::setupFragmentDispatch(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries) {
     registerAliasedLayoutTransitions(dispatchFragment.bindings);
     const auto &vertexShaderInfo = getShader(dispatchFragment.vertexShader);
     const auto &fragmentShaderInfo = getShader(dispatchFragment.fragmentShader);
@@ -1056,7 +1033,7 @@ void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFr
     mlsdk::logging::debug("Graphics Pipeline: " + fragmentShaderInfo.debugName + " created");
 }
 
-void ScenarioImpl::prepareVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries) {
+void ScenarioImpl::setupVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries) {
     auto execution = _vgfExecutions.at(&dispatchVgf);
     const VgfBindings adapter(_dataManager.getVgfView(dispatchVgf.vgf), execution->workload(), _dataManager,
                               dispatchVgf.bindings);
@@ -1094,8 +1071,8 @@ void ScenarioImpl::prepareVgfDispatch(const DispatchVgfData &dispatchVgf, uint32
     _compute.registerVgfExecution(std::move(execution), dispatchVgf.debugName, nQueries, dispatchVgf.implicitBarrier);
 }
 
-void ScenarioImpl::prepareLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
-                                            const LegacyVgfBindings &bindings) {
+void ScenarioImpl::setupLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
+                                          const LegacyVgfBindings &bindings) {
     const VgfView &vgfView = _dataManager.getVgfView(dispatchVgf.vgf);
 
     for (uint32_t segmentIndex = 0; segmentIndex < vgfView.getNumSegments(); ++segmentIndex) {
@@ -1104,12 +1081,12 @@ void ScenarioImpl::prepareLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, 
         const auto binaryForSegment = dispatchVgf.dataGraphBinaries.find(segmentIndex);
         const auto *binaryData =
             binaryForSegment == dispatchVgf.dataGraphBinaries.end() ? nullptr : &binaryForSegment->second;
-        prepareLegacyVgfSegment(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, nQueries);
+        setupLegacyVgfSegment(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, nQueries);
     }
 }
 
-void ScenarioImpl::createDataGraphBinaryPipeline(const DispatchDataGraphBinaryData &dispatchDataGraphBinary,
-                                                 uint32_t &nQueries) {
+void ScenarioImpl::setupDataGraphBinaryDispatch(const DispatchDataGraphBinaryData &dispatchDataGraphBinary,
+                                                uint32_t &nQueries) {
     registerAliasedLayoutTransitions(dispatchDataGraphBinary.bindings);
     if (!_ctx._optionals.data_graph_binaries) {
         throw std::runtime_error("dispatch_data_graph_binary requires VK_ARM_data_graph_binaries");
@@ -1127,67 +1104,65 @@ void ScenarioImpl::createDataGraphBinaryPipeline(const DispatchDataGraphBinaryDa
     options.collectPipelineCreationFeedback = false;
     options.failOnCompileRequired = false;
 
-    std::shared_ptr<WorkloadExecution> execution;
-    try {
-        execution = prepareDataGraphBinary(workloadRuntime(), dispatchDataGraphBinary, _dataManager, _compute, options);
-    } catch (const std::exception &error) {
-        throw std::runtime_error("Data graph binary pipeline '" + dispatchDataGraphBinary.debugName +
-                                 "' preparation failed: " + error.what());
-    }
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-    _compute.registerWorkloadExecution(std::move(execution), dispatchDataGraphBinary.debugName,
-                                       {"DataGraphDispatch", dispatchDataGraphBinary.debugName},
-                                       dispatchDataGraphBinary.implicitBarrier);
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
+    const auto prepare = [&](const auto &sessionOptions) {
+        return prepareDataGraphBinary(workloadRuntime(), dispatchDataGraphBinary, _dataManager, _compute,
+                                      sessionOptions);
+    };
+    setupStandaloneWorkload(dispatchDataGraphBinary, binary.debugName(), options,
+                            {"DataGraphDispatch", dispatchDataGraphBinary.debugName},
+                            vk::PipelineStageFlagBits2::eDataGraphARM, nQueries, prepare);
     mlsdk::logging::debug("Graph Pipeline: " + binary.debugName() + " created");
 }
 
 template <typename Dispatch, typename Prepare>
-void ScenarioImpl::registerStandaloneGraph(const Dispatch &dispatch, const std::string &pipelineName,
-                                           uint32_t &nQueries, Prepare prepare) {
-    const auto options = workloadSessionOptions();
+void ScenarioImpl::setupStandaloneWorkload(const Dispatch &dispatch, const std::string &pipelineName,
+                                           const workloadlib::SessionOptions &options, ProfiledCommand profile,
+                                           vk::PipelineStageFlagBits2 stage, uint32_t &nQueries, Prepare prepare) {
     std::shared_ptr<WorkloadExecution> execution;
     try {
         execution = prepare(options);
     } catch (const vk::SystemError &error) {
-        if (options.failOnCompileRequired &&
-            error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
-            throw std::runtime_error("Pipeline cache miss for pipeline: " + pipelineName);
-        }
+        throwIfWorkloadCacheMiss(error, options.failOnCompileRequired,
+                                 "Pipeline cache miss for pipeline: " + pipelineName);
         throw;
     }
-    checkWorkloadPipelineCache(execution->session(), execution->workload().executable(0), pipelineName);
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
-    _compute.registerWorkloadExecution(std::move(execution), dispatch.debugName,
-                                       {"DataGraphDispatch", dispatch.debugName}, dispatch.implicitBarrier);
-    _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eDataGraphARM);
+    if (options.pipelineCache != nullptr) {
+        checkWorkloadPipelineCache(execution->session(), execution->workload().executable(0), pipelineName);
+    }
+    _compute.registerProfiledWorkloadExecution(std::move(execution), dispatch.debugName, std::move(profile),
+                                               dispatch.implicitBarrier, stage, nQueries);
 }
 
-void ScenarioImpl::createDataGraphPipeline(const DispatchDataGraphData &dispatch, uint32_t &nQueries) {
+void ScenarioImpl::setupDataGraphDispatch(const DispatchDataGraphData &dispatch, uint32_t &nQueries) {
     registerAliasedLayoutTransitions(dispatch.bindings);
     const auto &shader = getShader(dispatch.graphShader);
     PerfCounterGuard guard(_perfCounters, "Create Pipeline: " + shader.debugName, "Pipeline Setup");
-    registerStandaloneGraph(dispatch, shader.debugName, nQueries, [&](const auto &options) {
+    const auto prepare = [&](const auto &options) {
         return prepareStandaloneDataGraph(workloadRuntime(), dispatch, _resources, _dataManager, options);
-    });
+    };
+    setupStandaloneWorkload(dispatch, shader.debugName, workloadSessionOptions(),
+                            {"DataGraphDispatch", dispatch.debugName}, vk::PipelineStageFlagBits2::eDataGraphARM,
+                            nQueries, prepare);
     mlsdk::logging::debug("Graph Pipeline: " + shader.debugName + " created");
 }
 
-void ScenarioImpl::createOpticalFlowPipeline(const DispatchOpticalFlowData &dispatch, uint32_t &nQueries) {
+void ScenarioImpl::setupOpticalFlowDispatch(const DispatchOpticalFlowData &dispatch, uint32_t &nQueries) {
     PerfCounterGuard guard(_perfCounters, "Create Optical Flow Pipeline: " + dispatch.debugName, "Pipeline Setup");
     for (const auto &binding : opticalFlowImageBindings(dispatch)) {
         registerAliasedImageLayoutTransition(binding.image);
     }
-    registerStandaloneGraph(dispatch, dispatch.debugName, nQueries, [&](const auto &options) {
+    const auto prepare = [&](const auto &options) {
         return prepareStandaloneOpticalFlow(workloadRuntime(), dispatch, _dataManager, options);
-    });
+    };
+    setupStandaloneWorkload(dispatch, dispatch.debugName, workloadSessionOptions(),
+                            {"DataGraphDispatch", dispatch.debugName}, vk::PipelineStageFlagBits2::eDataGraphARM,
+                            nQueries, prepare);
     mlsdk::logging::debug("Optical Flow Pipeline: " + dispatch.debugName + " created");
 }
 
-void ScenarioImpl::prepareLegacyVgfSegment(const uint32_t segmentIndex,
-                                           const std::vector<TypedBinding> &sequenceBindings, const VgfView &vgfView,
-                                           const DispatchVgfData &dispatchVgf,
-                                           const ExternalDataGraphBinary *binaryData, uint32_t &nQueries) {
+void ScenarioImpl::setupLegacyVgfSegment(const uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
+                                         const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
+                                         const ExternalDataGraphBinary *binaryData, uint32_t &nQueries) {
     registerAliasedLayoutTransitions(sequenceBindings);
     const auto profileName = dispatchVgf.debugName + '/' + vgfView.getSegmentName(segmentIndex);
     const Compute::PipelineCreateArguments args{

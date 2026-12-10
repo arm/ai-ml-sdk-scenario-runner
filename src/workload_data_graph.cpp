@@ -56,11 +56,7 @@ void prepareDataGraphExecution(WorkloadExecution &execution, const std::vector<T
     }
 
     for (const auto &[resource, binding] : mapping) {
-        if (const auto *id = std::get_if<TensorId>(&binding->resource)) {
-            session.setTensorTiling(resource, data.getTensor(*id).tiling());
-        } else {
-            session.setImageTiling(resource, data.getImage(std::get<ImageId>(binding->resource)).tiling());
-        }
+        binder.setResourceTiling(session, resource, binding->resource);
     }
     session.configure();
     auto bindings = session.createBindingSet();

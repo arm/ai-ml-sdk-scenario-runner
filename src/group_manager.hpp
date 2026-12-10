@@ -54,7 +54,9 @@ class GroupManager {
 class ResourceManager;
 
 namespace detail {
-void validateMemoryGroupResource(const ResourceManager &resources, MemoryResourceId resource);
+/// Validate every supplied resource before joining its existing allocation group.
+void mergeResourceGroupsChecked(GroupManager &groups, const ResourceManager &resources,
+                                const std::vector<MemoryResourceId> &members);
 void addResourceToMemoryGroup(GroupManager &groups, const ResourceManager &resources, MemoryGroupId group,
                               MemoryResourceId resource);
 } // namespace detail
