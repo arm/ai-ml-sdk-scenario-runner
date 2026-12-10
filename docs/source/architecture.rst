@@ -98,7 +98,7 @@ paths use the same resource and command setup.
 .. uml:: puml/scenario-components.puml
    :align: center
    :caption: Scenario-owned state and the command execution boundary.
-   :alt: Scenario owns the context and resource managers and Compute, which owns pipelines, workload executions and commands and uses the context.
+   :alt: Scenario owns the context, resource managers, and Compute. workload::Execution handles standalone compute, graph modules, experimental graph binaries, optical flow, and eligible VGF dispatches. Pipeline objects handle legacy VGF segments and fragment dispatches.
 
 ``Context`` selects the physical device and creates the Vulkan® environment,
 including the device, queues and enabled features. Command requirements and
@@ -108,9 +108,9 @@ retains concrete resources and barrier objects, and ``GroupManager`` tracks
 allocation groups and their shared memory managers.
 
 ``Compute`` owns registered execution commands, command-buffer and submission
-state. Direct compute, standalone graph modules and binaries, optical flow and
-eligible VGF dispatches use a retained ``workload::Execution`` as described below;
-legacy paths use ``Pipeline`` wrappers
+state. Direct compute, standalone graph modules, experimental standalone graph
+binaries, optical flow, and eligible VGF dispatches use a retained
+``workload::Execution``. Legacy VGF and fragment dispatches use ``Pipeline`` wrappers
 and descriptors. Each wrapper owns the
 Vulkan® objects for its dispatch, including graph sessions and their memory
 when needed.
@@ -122,9 +122,10 @@ graph, fragment and optical-flow work.
 Workload Library boundary
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-For ``dispatch_compute``, ``dispatch_data_graph``, ``dispatch_data_graph_binary``
-and ``dispatch_optical_flow``, Scenario Runner creates a standalone Workload Library
-workload, configures its session and prepares a binding snapshot. It registers the execution with
+For ``dispatch_compute``, ``dispatch_data_graph``, experimental
+``dispatch_data_graph_binary``, and ``dispatch_optical_flow``, Scenario Runner
+creates a standalone Workload Library workload, configures its session, and
+prepares a binding snapshot. It registers the execution with
 ``Compute::registerProfiledWorkloadExecution()``. The bridge provides these roles:
 
 SR's integration lives in ``mlsdk::scenariorunner::workload``; the library's
@@ -197,6 +198,12 @@ and tensor metadata as part of the resource definition. Shader modules and VGF
 views are also construction inputs, separate from the buffers, images and tensors
 that carry runtime input/output data.
 
+An experimental block-scaled tensor is one logical resource with separate
+value and scale memory planes. Builds need headers exposing ``VK_ARM_tensors2``
+and the device must expose and enable ``tensorBlockScaled``. Runtime storage
+uses linear, dense tensors with ``[32]`` blocks and E8M0 scales. These tensors
+cannot join alias groups or use capture replay.
+
 .. _scenario-memory-groups:
 
 Memory groups and aliasing
@@ -241,10 +248,13 @@ appropriate device support and layout handling.
 A buffer in a memory group forces linear tiling for the group's images and
 tensors. Scenario Runner rejects explicit optimal tiling in such a group. In
 groups without buffers, explicit image and tensor tiling requests must agree,
-and resources with unset tiling inherit the group's explicit choice. If tiling
-is still unset, tensors default to optimal and images prefer optimal when it
+and resources with unset tiling inherit the group's explicit choice. Ordinary
+tensors default to optimal when tiling is unset. Images prefer optimal when it
 supports the requested usage, falling back to linear when appropriate. Sharing
 an allocation does not establish synchronization between its resources.
+
+Experimental block-scaled tensors use linear tiling and cannot participate in
+memory aliasing groups.
 
 The JSON interface expresses groups with ``memory_group.id`` and optional
 ``offset``; the programmatic builder creates groups and registers their members
@@ -260,18 +270,21 @@ object creation. That section contains image/tensor and offset examples.
 Initialization and explicit transfers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The JSON factory reads initial buffer, tensor and image file data into owning
-initialization records. Scenario construction uploads those records after memory
-binding. For unaliased JSON buffers and tensors without ``src``, the factory
-fills them with zero. For images without ``src``, initialization either uploads
+For ordinary tensors, the JSON factory reads initial file data into owning
+initialization records, as it does for buffers and images. Experimental
+block-scaled tensors use paired value and scale NumPy files for file I/O.
+Scenario construction uploads initialization records after memory binding.
+For unaliased JSON buffers and tensors without ``src``, the factory fills their
+storage with zero, including both planes of experimental block-scaled tensors.
+For images without ``src``, initialization either uploads
 zeros for an unaliased image or establishes the layout of an aliased image
 without overwriting its peer's storage. These JSON initialization policies are
 separate from the programmatic builder: registering a buffer or tensor does not
 provide its application input. Upload that data explicitly before consuming it.
 
 Explicit transfers operate on existing resources. Buffer upload checks the byte
-count. Tensor upload checks logical shape, optional format and logical byte size;
-image upload checks shape, optional format, mip information and data size. Image
+count. Ordinary tensor upload checks logical shape, optional format and logical
+byte size. Image upload checks shape, optional format, mip information and data size. Image
 uploads containing fewer mip levels than the resource can generate missing levels
 using linear-filtered blits, provided the format and tiling support them. Full
 mip-chain input avoids that generation requirement.
@@ -283,6 +296,8 @@ base-mip data plus metadata. Tensor download can repack a padded four-dimensiona
 layout with four explicit strides; otherwise it copies a contiguous logical-sized
 region. It does not generally convert arbitrary tiled tensor storage. Storage
 pitches and allocation sizes should not substitute for logical transfer sizes.
+For experimental block-scaled tensors, C++ uploads and downloads carry both
+planes and Scenario Runner transfers each plane through its own memory region.
 
 Python upload requires a C-contiguous NumPy array and passes its storage through
 the native transfer call. It copies data into the resource rather than retaining
@@ -290,7 +305,12 @@ the array as device storage. Python download creates and fills a new owning NumP
 array; it does not expose mapped device memory. Buffer results use byte elements,
 while image and tensor result types derive from their formats. Shape and byte
 checks apply, but the upload wrapper does not supply a format for native format
-validation. See :doc:`python_api` for the Python-facing transfer interface.
+validation. With headers that define ``VK_ARM_tensors2``, Python can transfer
+both planes of an experimental block-scaled tensor through ``TensorData``.
+Use ``upload(id, tensor_data)`` and ``download_tensor_data(id)`` for paired
+transfers. Array-only ``download(id)`` rejects scaled tensors. See
+:doc:`python_api` for the transfer interface and :doc:`json` for the paired-file
+format.
 
 File ``dst`` output is implemented by downloading the resource and serializing
 its contents after execution. Explicit download is available independently of
@@ -351,8 +371,9 @@ Dispatch preparation
 
 ``ScenarioImpl::setupRuntimeCommands()`` visits the scenario command sequence
 and selects a preparation path for each dispatch. ``Compute`` retains direct
-compute, standalone graph modules and binaries, optical flow and eligible VGF
-workloads through ``workload::Execution``. Legacy dispatches use ``Pipeline``
+compute, standalone graph modules, experimental standalone graph binaries,
+optical flow, and eligible VGF workloads through ``workload::Execution``.
+Legacy dispatches use ``Pipeline``
 objects and registered commands. Preparation determines code,
 layouts and session state and connects them to concrete resources. These steps
 do not submit the dispatch to the GPU.
@@ -377,9 +398,9 @@ do not submit the dispatch to the GPU.
    * - Graph module
      - SPIR-V™ graph, tensor bindings and graph constants.
      - Graph pipeline, session and session memory; data-graph and resource capabilities required.
-   * - Graph binary
+   * - Graph binary (experimental)
      - Mapped binary, optional pipeline identifier and tensor/image bindings.
-     - Binary-backed graph pipeline and session; requires data-graph binary support and compatible binary input.
+     - Binary-backed graph pipeline and session; requires ``VK_ARM_data_graph_binaries``, its ``dataGraphBinaries`` feature, and compatible binary input.
    * - Optical flow
      - Search, template and output images; optional hints/cost and algorithm options.
      - Optical-flow graph pipeline and session; optical-flow capability and valid image configuration required.
@@ -392,6 +413,10 @@ attachment images must have consistent mip-adjusted extents, or a render extent
 must be supplied when there are no attachments. Device and queue requirements
 are derived from the selected commands before device creation. Build-time
 compiler availability is separate from device support for those commands.
+
+Scenario Runner uses ``Workload::fromOpticalFlow()`` to construct the standalone
+single-node data graph. Workload Library uses the configured output grid for
+hints when a motion-vector hint image is bound.
 
 Shader loading through ``readShaderCode()`` accepts SPIR-V™ words directly or
 compiles GLSL through glslang using the shader's compute, vertex or fragment stage. HLSL uses the
@@ -416,8 +441,8 @@ The selected executor preserves segment order.
 
 For imported workloads, ``workload::configureVgfExecutables()`` applies module substitutions,
 specialization data, push ranges and segment barrier settings to executable views.
-SR also supplies selected graph binaries, session options and pipeline-cache
-policy. After resource allocation, ``setupVgfDispatch()`` populates a
+SR also supplies selected experimental graph binaries, session options and
+pipeline-cache policy. After resource allocation, ``setupVgfDispatch()`` populates a
 ``BindingSet``, including push payloads and alias allocation metadata, and prepares
 one execution for recording. Workload Library resolves segment descriptors and
 manages intermediate resources.
@@ -460,21 +485,25 @@ metadata. Push payloads are separately selected by module name from dispatch
 push mappings and read from retained raw data; declaring a range does not supply
 its bytes. Compute dispatch dimensions come from the segment.
 
-For graph segments, a per-segment external binary selection takes precedence over
-the graph module path. A segment explicitly marked as an external binary requires
+For graph segments, an experimental per-segment external binary selection takes
+precedence over the graph module path. A segment explicitly marked as an external binary requires
 that selection. Selections must name valid graph segments. Without a selection,
 the graph path creates a shader module from the VGF graph SPIR-V™ and supplies
 its entry point, concrete resource descriptions and graph constants. VGF constant
 bindings connect graph constant IDs to payload records, including format, shape
-and optional sparsity or block-scaling metadata. Scaled VGF graph constants require
-``VK_ARM_tensors2`` headers and the ``tensorBlockScaled`` device feature; their
-payload contains values followed by E8M0 scales, and cannot also use sparse
-metadata. This constant path is separate from block-scaled runtime tensor
-resources, whose creation and transfers remain unsupported.
-These are pipeline-creation inputs, separate
-from runtime descriptor resources and session working memory. Standalone graph
-commands instead assign sequential graph constant IDs in the order of the
-referenced constant definitions.
+and optional sparsity or block-scaling metadata. Experimental scaled VGF graph
+constants require ``VK_ARM_tensors2`` headers and the ``tensorBlockScaled``
+device feature. Their payload contains values followed by E8M0 scales and
+cannot also use sparse metadata. Graph constants supply pipeline-creation inputs.
+Standalone graph commands assign sequential graph constant IDs in the order of
+the referenced constant definitions.
+
+Experimental block-scaled runtime resources use the separate planes
+described in :ref:`scenario-resource-model`. Legacy VGF resource expansion creates scaled intermediate tensors and checks
+external bindings against their scale configuration. For imported VGF workloads,
+Workload Library prepares intermediates and validates the supplied bindings. Standalone graph-module dispatch rejects scaled tensor bindings.
+The standalone binary bridge forwards scaling metadata. The direct compute
+bridge currently forwards ordinary tensor metadata only.
 
 .. _scenario-pipeline-session-state:
 
@@ -489,9 +518,10 @@ commands refer to the resulting pipeline and concrete descriptor resources.
 Graph resource descriptions additionally carry the tensor shape, format, strides
 or image-layout metadata needed for graph pipeline creation.
 
-For direct compute, standalone graph modules and binaries, optical flow and
-imported VGF workloads, Workload Library owns pipeline and descriptor layouts
-through the session retained by ``workload::Execution``. The prepared snapshot
+For direct compute, standalone graph modules, experimental standalone graph
+binaries, optical flow, and imported VGF workloads, Workload Library owns
+pipeline and descriptor layouts through the session retained by
+``workload::Execution``. The prepared snapshot
 supplies bound resources and, for compute, push constants when recording.
 Workload Library owns their graph session allocations, including optical-flow cache memory.
 
@@ -503,7 +533,7 @@ above and from graph constant payloads. Ordinary session allocations request
 device-local memory; the optional session-memory dump mode instead requests
 host-visible, coherent storage.
 
-Graph binary preparation reads a ``RawData`` mapping rather than a shader module.
+Experimental graph binary preparation reads a ``RawData`` mapping.
 It checks the public binary header and device-required data alignment, passes
 an optional pipeline identifier and ``useApplicationStorage`` selection, and
 checks pipeline creation success. The scenario retains the mapped source through
