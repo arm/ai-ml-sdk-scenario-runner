@@ -14,6 +14,8 @@
 
 ### Features
 
+- Extended `--repeat` to accept `loop` or a duration such as `1m10s` for
+  continuous and timed execution, retaining the latest run's outputs and profiling data.
 - Support optimal tiling for image and tensor resources. Tiling is optimal by
   default unless a buffer alias is present or the tensor is block-scaled.
 - Added experimental block-scaled tensor creation and paired transfers for FP8,

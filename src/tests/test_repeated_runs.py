@@ -3,9 +3,13 @@
 # SPDX-FileCopyrightText: Copyright 2025-2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 #
+import ctypes
 import io
 import json
 import os
+import signal
+import subprocess
+import time
 
 import numpy as np
 import pytest
@@ -18,6 +22,98 @@ VK_FORMAT_R8_SINT = 14
 pretendVulkanHeaderVersion = 123
 
 pytestmark = pytest.mark.repeated_runs
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--repeat", "0.2s"],
+        ["--repeat", "loop"],
+        ["--repeat", "1h", "--dry-run"],
+        ["--repeat", "100000d", "--dry-run"],
+        ["--repeat", "loop", "--dry-run"],
+    ],
+)
+def test_open_ended_repeats(
+    sdk_tools, scenario_runner, resources_helper, numpy_helper, options
+):
+    interrupt = options == ["--repeat", "loop"]
+    if interrupt and os.name == "nt" and not ctypes.windll.kernel32.GetConsoleCP():
+        pytest.skip("CTRL_BREAK_EVENT requires a shared Windows console")
+
+    inputA = numpy_helper.generate([10], dtype=np.float32, filename="inBufferA.npy")
+    inputB = numpy_helper.generate([10], dtype=np.float32, filename="inBufferB.npy")
+    sdk_tools.compile_shader("test_shader/add_shader.comp", {"TestType": "float"})
+    scenarioPath = resources_helper.prepare_scenario("test_shader/chained_shaders.json")
+    profilingPath = resources_helper.get_testenv_path("profiling.json")
+    countersPath = resources_helper.get_testenv_path("counters.json")
+    command = [
+        scenario_runner.path,
+        "--scenario",
+        scenarioPath,
+        "--log-level",
+        "debug",
+        "--profiling-dump-path",
+        profilingPath,
+        "--perf-counters-dump-path",
+        countersPath,
+        *options,
+    ]
+
+    if interrupt:
+        logPath = resources_helper.get_testenv_path("repeat.log")
+        creationFlags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+        stopSignal = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
+        with (
+            logPath.open("w", encoding="utf-8") as logFile,
+            subprocess.Popen(
+                [*command, "--pause-on-exit"],
+                stdin=subprocess.PIPE,
+                stdout=logFile,
+                stderr=subprocess.STDOUT,
+                creationflags=creationFlags,
+            ) as process,
+        ):
+            try:
+                deadline = time.monotonic() + 30
+                while True:
+                    output = logPath.read_text(encoding="utf-8")
+                    if output.count("Performance stats stored") >= 2:
+                        break
+                    assert process.poll() is None, output
+                    assert time.monotonic() < deadline, output
+                    time.sleep(0.05)
+                process.send_signal(stopSignal)
+                assert process.wait(timeout=15) == 0, logPath.read_text(
+                    encoding="utf-8"
+                )
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    else:
+        startTime = time.monotonic()
+        result = subprocess.run(
+            command, capture_output=True, text=True, check=True, timeout=30
+        )
+        elapsedSeconds = time.monotonic() - startTime
+        if "--dry-run" in options:
+            assert result.stdout.count("Iteration: 0") == 1
+            assert not resources_helper.get_testenv_path("outBufferAdd2.npy").exists()
+            return
+
+        assert elapsedSeconds >= 0.2
+        assert result.stdout.count("Iteration: 0") >= 1
+    assert np.array_equal(
+        numpy_helper.load("outBufferAdd2.npy", np.float32), inputA + inputB + inputB
+    )
+    profilingData = json.loads(profilingPath.read_text())
+    assert len(profilingData["Timestamps"]) == 2
+    assert all(entry["Iteration"] == 1 for entry in profilingData["Timestamps"])
+    counterData = json.loads(countersPath.read_text())
+    assert len(counterData["Run Scenario"]["counters"]) == 4
+    assert counterData["Scenario Setup"]["counters"]
+    assert counterData["Pipeline Setup"]["counters"]
+    assert counterData["Time to Inference"] > 0
 
 
 def test_chained_shaders_execution_count_times(sdk_tools, numpy_helper):

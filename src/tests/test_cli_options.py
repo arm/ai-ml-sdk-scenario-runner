@@ -8,6 +8,70 @@ import subprocess
 import pytest
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "3",
+        "0x2",
+        "0b10",
+        "010",
+        "2147483647",
+        "0.2s",
+        "1m10s",
+        "1y13d2h",
+        "1y2d3h10m5s",
+        "loop",
+    ],
+)
+def test_repeat_accepts_counts_durations_and_loop(scenario_runner, tmp_path, value):
+    missing_scenario = tmp_path / "unused.json"
+    result = subprocess.run(
+        [scenario_runner.path, "--scenario", missing_scenario, "--repeat", value],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "Error while opening scenario file" in result.stderr
+    assert missing_scenario.name in result.stderr
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--repeat"],
+        ["--repeat="],
+        ["--repeat=0"],
+        ["--repeat=-1"],
+        ["--repeat=2147483648"],
+        ["--repeat=0s"],
+        ["--repeat=-1s"],
+        ["--repeat=1.5"],
+        ["--repeat=1m2m"],
+        ["--repeat=1s1h"],
+        ["--repeat=1w"],
+        ["--repeat=1h30"],
+        ["--repeat=1e999s"],
+        ["--repeat=18446744073709551615d"],
+        ["--repeat=213503982334601d25216s"],
+        ["--repeat=looop"],
+        ["--repeat", "2", "--repeat", "loop"],
+        ["--repeat-duration", "1"],
+        ["--infinite-repeat"],
+    ],
+)
+def test_repeat_rejects_invalid_arguments(scenario_runner, options):
+    result = subprocess.run(
+        [scenario_runner.path, "--scenario", "unused.json", *options],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "repeat" in result.stderr.lower()
+    assert "Error while opening scenario file" not in result.stderr
+
+
 def test_graph_profiling_dump_dir_requires_existing_directory(
     scenario_runner, resources_helper
 ):

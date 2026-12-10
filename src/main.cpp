@@ -7,6 +7,8 @@
 #include "scenario_runner/scenario_options.hpp"
 
 #include "logging.hpp"
+#include "repeat_interrupt_handler.hpp"
+#include "repeat_options.hpp"
 #include "version.hpp"
 
 #include <argparse/argparse.hpp>
@@ -19,7 +21,10 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
+#include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #if defined(__ANDROID__)
@@ -120,6 +125,7 @@ void configureLogging() {
 int runScenarioRunner(int argc, const char **argv) {
     int retval = 0;
     bool pauseOnExit = false;
+    std::optional<RepeatInterruptHandler> interruptHandler;
     try {
         argparse::ArgumentParser parser(argv[0], details::version);
 
@@ -195,7 +201,7 @@ int runScenarioRunner(int argc, const char **argv) {
         parser.add_argument("--session-memory-dump-dir")
             .help("path to dump the contents of the sessions ram after inference completes")
             .nargs(1);
-        parser.add_argument("--repeat").help("optional repeat count for scenario execution").nargs(1).scan<'i', int>();
+        parser.add_argument("--repeat").help("repeat by count, duration (e.g. 1m10s), or loop until Ctrl+C").nargs(1);
         parser.add_argument("--capture-frame")
             .help("enable RenderDoc integration for frame capturing")
             .default_value(false)
@@ -207,9 +213,14 @@ int runScenarioRunner(int argc, const char **argv) {
             .help("Enable Vulkan's robustness features such as robust buffer access and robust image access")
             .default_value(false)
             .implicit_value(true);
+        parser.add_description("Use --repeat 5 for five runs, --repeat 1m10s for one minute and ten seconds, or "
+                               "--repeat loop until Ctrl+C.");
 
         // Main Scenario-Runner CLI execution body
         parser.parse_args(argc, argv);
+
+        const auto repeat = parser.is_used("--repeat") ? parseRepeat(parser.get("--repeat")) : RepeatOptions{};
+        const bool openRepeat = repeat.loop || repeat.seconds > 0;
 
         if (parser.is_used("--log-level")) {
             LogLevel logLevel = parseLogLevel(parser.get("--log-level"));
@@ -296,19 +307,9 @@ int runScenarioRunner(int argc, const char **argv) {
             scenarioOptions.neuralStatisticsMode = vk::NeuralAcceleratorStatisticsModeARM::eStatistics1;
         }
 
-        int repeatCount = 1;
-        if (parser.is_used("--repeat")) {
-            repeatCount = parser.get<int>("--repeat");
-            if (repeatCount <= 0) {
-                throw std::runtime_error("Repeat count must be greater than zero; received " +
-                                         std::to_string(repeatCount) + ".");
-            }
-        }
-
         bool dryRun = parser.get<bool>("--dry-run");
-        if (dryRun && repeatCount > 1) {
-            mlsdk::logging::warning("Count overruled by dry-run");
-            repeatCount = 1;
+        if (dryRun && (repeat.count > 1 || openRepeat)) {
+            mlsdk::logging::warning("Repeat options overruled by dry-run");
         }
 
         scenarioOptions.captureFrame = parser.get<bool>("--capture-frame");
@@ -326,10 +327,27 @@ int runScenarioRunner(int argc, const char **argv) {
             mlsdk::logging::info("Press enter to continue...");
             std::ignore = getchar();
         }
-        scenario->run(repeatCount, dryRun);
+        if (!dryRun && openRepeat) {
+            interruptHandler.emplace();
+            const auto startTime = std::chrono::steady_clock::now();
+            do {
+                if (repeatInterruptRequested()) {
+                    break;
+                }
+                scenario->run();
+            } while (repeat.loop ||
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count() <
+                         repeat.seconds);
+        } else {
+            scenario->run(dryRun ? 1 : repeat.count, dryRun);
+        }
     } catch (const std::exception &err) {
         mlsdk::logging::error(err.what());
         retval = -1;
+    }
+    if (interruptHandler) {
+        interruptHandler.reset();
+        pauseOnExit = pauseOnExit && !repeatInterruptRequested();
     }
     if (pauseOnExit) { // cppcheck-suppress-begin knownConditionTrueFalse
         mlsdk::logging::info("Press enter to continue...");

@@ -20,6 +20,40 @@ Usage
 
 .. include:: neural_statistics.inc
 
+Repeating a scenario
+--------------------
+
+.. code-block:: sh
+
+    ./scenario-runner --scenario scenario.json --repeat 5
+    ./scenario-runner --scenario scenario.json --repeat 1m10s
+    ./scenario-runner --scenario scenario.json --repeat loop
+
+Replace ``scenario.json`` with the path to your scenario. Use a positive whole
+number for a count, a positive duration such as ``1m10s`` for one minute and
+ten seconds, or ``loop`` to repeat until Ctrl+C. The runner defaults to one
+iteration. ``--dry-run`` overrides the repeat setting and performs one dry run.
+
+Duration units are years (``y``, 365 days), days (``d``), hours (``h``), minutes
+(``m``), and seconds (``s``). Use each unit at most once, from largest to smallest,
+with no spaces, as in ``1y13d2h``. Seconds may be fractional, as in ``0.2s``.
+
+With infinite or timed repeats, each iteration overwrites the configured output,
+profiling, and performance-counter files. After a completed iteration, those
+files contain the latest results. Performance-counter files also retain the
+original setup measurements. Iteration numbering restarts each run.
+The runner reports no aggregate measurements, averages, or total run count across
+iterations.
+
+Timed repeats measure elapsed time starting after setup and any wait for a key
+press. The duration includes each iteration's cache, profiling, statistics, and
+output writes. The runner checks the time after each iteration finishes writing,
+so the final iteration can run past the requested duration.
+
+With RenderDoc active, ``--capture-frame`` captures each iteration.
+If you press Ctrl+C during infinite or timed repeats, the runner finishes the
+current iteration, including its writes, and exits without pausing.
+
 Profiling workload execution
 ----------------------------
 
@@ -35,7 +69,7 @@ pairs. Segment timings therefore describe stage-based dispatch intervals, not
 complete workload latency or the cost of uploads, downloads and synchronization.
 Exact values depend on device scheduling and timestamp precision.
 
-Repeated runs reuse query indices and report each iteration separately. Disabling
+Counted repeats reuse query indices and report each iteration separately. Disabling
 timestamp profiling records no timestamp queries; graph-session memory reporting
 remains available independently.
 
