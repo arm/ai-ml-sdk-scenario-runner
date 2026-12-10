@@ -17,7 +17,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -93,7 +92,7 @@ DataManager makeDataManagerWithTensor(const std::string &uid, std::vector<int64_
 
 std::string mismatchMessageFor(const VgfView &view, const DataManager &dataManager, const TypedBinding &binding) {
     try {
-        view.resolveBindings(0, dataManager, std::vector<TypedBinding>{binding}, {});
+        view.resolveExternalBinding(dataManager, binding);
         return {};
     } catch (const std::runtime_error &error) {
         return error.what();
@@ -282,7 +281,7 @@ TEST(VgfView, IntermediateSampledImageRejectsInvalidVgfShapes) {
     }
 }
 
-TEST(VgfView, ResolveBindingsReportsTensorShapeMismatchWithJsonLine) {
+TEST(VgfView, ResolveExternalBindingReportsTensorShapeMismatchWithJsonLine) {
     TempFolder tempFolder("vgf_view");
     const auto vgfPath = writeVgfWithTensorInterfaceResources(tempFolder);
 
@@ -299,7 +298,7 @@ TEST(VgfView, ResolveBindingsReportsTensorShapeMismatchWithJsonLine) {
     EXPECT_NE(message.find("has shape [1, 16, 16, 3]"), std::string::npos);
 }
 
-TEST(VgfView, ResolveBindingsReportsTensorFormatMismatchWithJsonLine) {
+TEST(VgfView, ResolveExternalBindingReportsTensorFormatMismatchWithJsonLine) {
     TempFolder tempFolder("vgf_view");
     const auto vgfPath = writeVgfWithTensorInterfaceResources(tempFolder);
 

@@ -25,6 +25,11 @@ class ResourceMemoryManager {
 
     void markTensorAliased() { _isTensorAliased = true; }
 
+    // Includes WL-owned image peers whose subresource metadata SR cannot query.
+    bool isImageAliased() const { return _isImageAliased; }
+
+    void markImageAliased() { _isImageAliased = true; }
+
     bool hasImageMetadata() const { return _hasImageMetadata; }
 
     void allocateDeviceMemory(const Context &ctx, vk::MemoryPropertyFlags flags) {
@@ -215,6 +220,7 @@ class ResourceMemoryManager {
     bool _initalized{false};
     bool _isShared{false};
     bool _isTensorAliased{false};
+    bool _isImageAliased{false};
     bool _hasImageMetadata{false};
     vk::raii::Buffer _stagingBuffer{nullptr};
     vk::raii::DeviceMemory _stagingBufferDeviceMemory{nullptr};

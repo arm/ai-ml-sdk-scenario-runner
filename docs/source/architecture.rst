@@ -108,8 +108,9 @@ retains concrete resources and barrier objects, and ``GroupManager`` tracks
 allocation groups and their shared memory managers.
 
 ``Compute`` owns registered execution commands, command-buffer and submission
-state. Direct compute, standalone graph modules and binaries, and optical flow use a retained
-``WorkloadExecution`` as described below; legacy paths use ``Pipeline`` wrappers
+state. Direct compute, standalone graph modules and binaries, optical flow and
+eligible VGF dispatches use a retained ``WorkloadExecution`` as described below;
+legacy paths use ``Pipeline`` wrappers
 and descriptors. Each wrapper owns the
 Vulkan® objects for its dispatch, including graph sessions and their memory
 when needed.
@@ -138,10 +139,16 @@ records the prepared workload into the supplied command buffer; Scenario Runner
 retains resource ownership, image-layout tracking, outer command recording,
 submission and completion waits.
 
-The current ``dispatch_vgf`` constructor follows a separate legacy path: it
-decodes the VGF and creates and registers each graph or compute pipeline through
-``Compute``. The tested VGF-to-Workload-Library adapter is not selected by this
-constructor. The VGF workflow diagrams describe that legacy path.
+For eligible ``dispatch_vgf`` commands, SR imports the complete workload through
+``Workload::fromVGF()``, configures its executables and binds external resources.
+``Compute::registerVgfExecution()`` retains one prepared execution for all segments.
+Workload Library owns internal resources, pipelines and segment dependencies;
+SR retains scenario validation, external resource selection and outer command flow.
+
+Dispatches with inferred source overrides or tensor/image alias groups retain
+direct segment execution. Dispatches sharing backing with deferred alias resources
+also retain that path. Selection happens before resource setup; configuration or
+execution failures never switch executors.
 
 .. _scenario-resource-model:
 
@@ -157,20 +164,22 @@ do not become the same resource or descriptor binding.
 Construction order
 ^^^^^^^^^^^^^^^^^^
 
-``ScenarioImpl::setupResources()`` first retains the VGF views, expands resource
-definitions for VGF dispatches and adds their memory-group relationships. It
-then finalizes the groups and creates runtime wrappers for buffers, images,
-tensors and raw data, including the resources introduced by VGF expansion.
+``ScenarioImpl::setupResources()`` first selects each VGF executor and merges
+external alias groups. It expands internal SR resource definitions only for
+legacy VGF dispatches and imports eligible dispatches into Workload Library.
+It then finalizes the groups and creates runtime wrappers for buffers, images,
+tensors and raw data, including resources introduced by legacy VGF expansion.
 It combines each image's optical-flow usage flags across all dispatches and
 uses them to check tiling support and create the Vulkan® image.
 
 Buffer and image setup precedes tensor setup. Setup creates the Vulkan® objects,
 collects memory requirements and, for images, records layout information needed
 by aliasing tensors. Runtime barrier objects are then created. Resource allocation
-and memory binding follow, including image and tensor views. Initial data is
-uploaded after these allocations exist; pipeline and command setup follows the
-initialization phase. Constructing wrappers alone does not allocate every
-resource's backing memory.
+and memory binding follow, including image and tensor views. Before allocation,
+VGF workload sessions are configured and their alias-peer memory requirements
+are added to the shared backing allocations. Initial data is uploaded after
+these allocations exist; binding snapshots and command registration follow.
+Constructing wrappers alone does not allocate every resource's backing memory.
 
 ``Buffer`` represents untyped storage bytes. ``Image`` combines image metadata,
 image/view objects, optional sampler state and tracked layout. ``Tensor`` combines
@@ -297,13 +306,15 @@ tied to that backing storage; creating a decoder does not copy all file bytes.
 The scenario's definitions and runtime VGF entries retain the shared view, so
 the caller need not keep its original shared-pointer variable alive after build.
 
-VGF resource expansion adds internal runtime resources before groups are
+Legacy VGF resource expansion adds internal runtime resources before groups are
 finalized. It records the mapping from VGF model-resource table indices to newly
 created SR resource IDs. Alias groups from the file are mapped into runtime groups,
 including external resources selected by each dispatch's bindings. VGF model
 interface binding IDs, model-resource indices, SR typed IDs and shader descriptor
 locations are distinct identities. Their dispatch mapping is handled during VGF
-preparation, not by treating their numeric values as interchangeable.
+preparation, not by treating their numeric values as interchangeable. Workload
+Library owns internal resources for imported workloads; SR supplies external
+resources and any shared-allocation metadata required by their alias peers.
 
 .. raw:: html
 
@@ -336,8 +347,9 @@ Dispatch preparation
 
 ``ScenarioImpl::setupRuntimeCommands()`` visits the scenario command sequence
 and selects a preparation path for each dispatch. ``Compute`` retains direct
-compute, standalone graph modules and binaries, and optical flow through ``WorkloadExecution`` and
-legacy dispatches through ``Pipeline`` objects and registered commands. Preparation determines code,
+compute, standalone graph modules and binaries, optical flow and eligible VGF
+workloads through ``WorkloadExecution``. Legacy dispatches use ``Pipeline``
+objects and registered commands. Preparation determines code,
 layouts and session state and connects them to concrete resources. These steps
 do not submit the dispatch to the GPU.
 
@@ -357,7 +369,7 @@ do not submit the dispatch to the GPU.
      - Graphics pipeline and rendering state; graphics queue and dynamic rendering support. Attachment extents must agree.
    * - VGF
      - VGF view, external bindings and code overrides.
-     - Ordered graph/compute segment preparation; requirements follow the selected segment paths.
+     - One prepared workload for eligible dispatches; direct segment preparation for retained legacy cases.
    * - Graph module
      - SPIR-V™ graph, tensor bindings and graph constants.
      - Graph pipeline, session and session memory; data-graph and resource capabilities required.
@@ -388,19 +400,36 @@ operations; GLSL text is not a graph module input.
 VGF sequence expansion and bindings
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-One VGF dispatch can expand into several prepared pipelines and dispatches.
-``createVgfPipeline()`` iterates segment indices in sequence order. Each segment
-refers to a module; the module supplies its kind, entry point and code, while
-the segment supplies invocation-specific descriptor mapping and dispatch data.
-A module can therefore be referenced by more than one segment. Segment order
-is preserved when those dispatches are registered with ``Compute``.
+A VGF dispatch contains ordered graph or compute segments. Each segment refers
+to a module, which supplies its kind, entry point and code; the segment supplies
+descriptor mapping and dispatch data. A module can be used by several segments.
+The selected executor preserves segment order.
 
 .. uml:: puml/scenario-vgf-dispatch.puml
    :align: center
-   :caption: VGF dispatch only: each segment resolves resources and selects graph or compute preparation. Other dispatch kinds use the separate paths listed above.
-   :alt: Flow iterating VGF segments, mapping model resources to runtime IDs, selecting graph or compute pipeline preparation and appending commands in sequence order.
+   :caption: VGF executor selection precedes resource setup; both paths preserve segment order.
+   :alt: Eligible VGF dispatches import one workload, configure executables and bind external resources. Retained legacy cases expand resources and register individual segment dispatches.
 
-Binding resolution first builds a map keyed by VGF model-resource table index.
+For imported workloads, ``configureVgfExecutables()`` applies module substitutions,
+specialization data, push ranges and segment barrier settings to executable views.
+SR also supplies selected graph binaries, session options and pipeline-cache
+policy. After resource allocation, ``prepareVgfDispatch()`` populates a
+``BindingSet``, including push payloads and alias allocation metadata, and prepares
+one execution for recording. Workload Library resolves segment descriptors and
+manages intermediate resources.
+
+``VgfBindingMap`` matches scenario binding IDs to the public workload resources
+using VGF-utils model-interface metadata. ``ModelInterfaceEntry::inputOutputIndex``
+and ``ResourceView::index()`` both number inputs and outputs in resource-table
+order, skipping constants and intermediates. They are not MRT indices or
+positions in the declared interface binding arrays. SR chooses the concrete
+scenario resource; ``VgfBindings`` validates it and populates the binding set.
+For example, an MRT containing an intermediate followed by an input and output
+exposes public input/output indices 0 and 1, rather than MRT indices 1 and 2.
+
+For retained legacy dispatches, ``prepareLegacyVgfDispatch()`` registers segments
+individually. Binding resolution first builds a map keyed by VGF model-resource
+table index.
 It starts with the internal resources created during resource expansion.
 External dispatch bindings use VGF model-interface binding IDs to identify
 inputs or outputs and associate them with SR typed resource IDs. The resolver
@@ -456,11 +485,11 @@ commands refer to the resulting pipeline and concrete descriptor resources.
 Graph resource descriptions additionally carry the tensor shape, format, strides
 or image-layout metadata needed for graph pipeline creation.
 
-For direct compute, standalone graph modules and binaries, and optical flow, Workload Library owns the
-pipeline and descriptor layouts through the session retained by
-``WorkloadExecution``; the prepared snapshot
-supplies the bound resources and, for compute, push constants when recording.
-Workload Library also owns standalone graph session allocations, including optical-flow cache memory.
+For direct compute, standalone graph modules and binaries, optical flow and
+imported VGF workloads, Workload Library owns pipeline and descriptor layouts
+through the session retained by ``WorkloadExecution``. The prepared snapshot
+supplies bound resources and, for compute, push constants when recording.
+Workload Library owns their graph session allocations, including optical-flow cache memory.
 
 A graph ``Pipeline`` owns its Vulkan® graph pipeline session. Session setup queries
 memory bind points, allocates memory for nonzero memory requirements and binds
@@ -476,15 +505,17 @@ an optional pipeline identifier and ``useApplicationStorage`` selection, and
 checks pipeline creation success. The scenario retains the mapped source through
 its raw-data resource, including when application storage is selected. Binary
 validation does not establish that a binary is executable on every device.
-Workload Library creates the standalone binary's pipeline and session. VGF segments
-with external binaries use the legacy ``Pipeline`` wrapper. Both bypass Vulkan® pipeline caches.
+Standalone binaries and imported VGF workloads use Workload Library pipelines
+and sessions; legacy VGF binary paths use ``Pipeline``. Binary pipelines bypass
+Vulkan® pipeline caches in both cases.
 
 Neural statistics collection is configured while creating the graph pipeline
 and session. The collection request enables statistics at pipeline creation,
 and the selected mode is supplied at session creation. Standalone graph modules,
-graph binaries and optical flow receive these settings through Workload Library
-session options. VGF graph segments pass them to the legacy pipeline and session
-setup. The required feature/extension support is checked while establishing the context.
+graph binaries, optical flow and imported VGF workloads receive these settings
+through Workload Library session options. Retained legacy VGF graph segments
+pass them to their pipeline and session setup. The required feature/extension
+support is checked while establishing the context.
 
 Statistics use their own session bind point. For a nonzero statistics memory
 requirement, the session owner allocates host-visible, coherent memory and retains
@@ -499,8 +530,9 @@ extraction is distinct from enabling runtime statistics collection;
 Pipeline-cache boundary
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-When enabled, the scenario creates a shared ``PipelineCache`` wrapper during
-command setup and supplies it to eligible pipeline constructors. The wrapper
+When enabled, the scenario creates a shared ``PipelineCache`` wrapper before
+resource setup and supplies it to eligible pipeline constructors and Workload
+Library sessions. The wrapper
 can load cache bytes from a file, checks the cache header and device identifiers,
 and can clear the saved cache before construction. It saves updated cache data
 after setup. Its fail-on-miss policy is active when a valid existing cache was
@@ -531,8 +563,9 @@ submissions and waits during recording, as described below.
 
 A compute dispatch records ``dispatch``; graph and optical-flow dispatches record
 ``dispatchDataGraphARM`` using their prepared graph sessions. Fragment dispatches
-record dynamic rendering and a full-screen triangle draw. VGF segments have
-already expanded into individual dispatches during construction.
+record dynamic rendering and a full-screen triangle draw. Imported VGF workloads
+record all segments through one prepared execution. Legacy VGF segments expand
+into individual dispatches during construction.
 
 Dependencies and image layouts
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -547,6 +580,11 @@ tensor barriers, with the configured source/destination access and stage scopes.
 through the tensor dependency extension structure. Image barriers additionally
 carry the declared old/new layouts. Correct dependencies and alias usage still
 depend on the scenario's resource accesses and layout choices.
+
+For imported VGF workloads, ``implicit_barrier`` controls the barrier after the
+whole dispatch. Workload Library still records internal segment dependencies.
+SR establishes ``General`` for external images before recording; Workload Library
+handles internal layout transitions and restores that boundary layout afterwards.
 
 During setup, Scenario Runner validates the selected image and tensor tiling in
 each alias group before allocating memory. Runtime tiling conflicts report the
@@ -610,7 +648,9 @@ device execution timestamps. With timestamp profiling
 requested, setup registers query pairs around dispatches and creates a query
 pool. After each iteration's completion wait, profiling reads the timestamps and
 device timestamp period and associates them with dispatch names. A VGF sequence
-contributes a separately named dispatch per segment. The profiling writer
+contributes a separately named profile per segment. For imported workloads,
+Workload Library recording callbacks place timestamp pairs and debug labels around
+each executable, using ``dispatch-name/segment-name``. The profiling writer
 accumulates iteration records and writes the file on the last iteration. Graph
 session-memory requirements are reported alongside timing information, without
 requiring execution to produce that memory-usage report.
@@ -635,7 +675,8 @@ statistics instead read the pipeline's retained statistics session allocation
 after execution, using the selected statistics mode (0 or 1) for the dump. Both
 operate on graph pipelines, including graph module and binary paths described
 above. ``Compute`` visits both legacy pipelines and Workload Library graph
-executables, reading standalone graph diagnostics through their retained session.
+executables, reading standalone and VGF graph diagnostics through their retained
+sessions and executable indices.
 Missing statistics-property data is skipped; a missing statistics memory
 allocation produces a warning and no statistics file for that pipeline.
 

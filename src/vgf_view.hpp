@@ -49,8 +49,14 @@ class VgfView {
 
     static VgfView createVgfView(std::string vgfFile);
 
+    /// Resolved overlays must keep using the direct executor until resolved import is supported.
+    bool hasResolvedOverrides() const { return !resolvedMrtShapes.empty() || !shapedSpirvModules.empty(); }
+
+    /// Tensor/image alias groups remain on the direct path while their WL layout contract is pending.
+    std::vector<uint32_t> tensorImageAliasGroups() const;
+
     /// Import the original mapped VGF. This view must outlive the workload.
-    /// Resolved shape/module overlays require workload-lib override support.
+    /// Resolved sources remain on the direct executor during the staged migration.
     workloadlib::Workload createWorkload() const;
 
     const vgfutils::ModelInterface &getModelInterface() const { return modelInterface; }

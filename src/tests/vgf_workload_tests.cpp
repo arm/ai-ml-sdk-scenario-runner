@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "scenario_runner/scenario_builder.hpp"
 #include "scenario_runner/scenario_options.hpp"
 
 #include "compute.hpp"
@@ -20,6 +21,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -93,7 +95,7 @@ void main() { outputValue = inputValue OPERATION; }
     std::vector<vgf::BindingSlotRef> interfaceInputs{encoder->AddBindingSlot(17, input)};
     std::vector<std::string> inputNames{"same_name"};
     if (unusedInput) {
-        const auto unused = encoder->AddInputResource(descriptor, format, {1}, {});
+        const auto unused = encoder->AddInputResource(descriptor, format, {1}, {}, aliasGroup);
         interfaceInputs.push_back(encoder->AddBindingSlot(99, unused));
         inputNames.emplace_back("unused");
         // This public resource is unused and absent from the model interface.
@@ -494,6 +496,61 @@ TEST(VgfWorkload, RecordsAliasPeersAtCallerSelectedOffsets) {
             ASSERT_EQ(result.data.size(), sizeof(actual));
             std::memcpy(&actual, result.data.data(), sizeof(actual));
             EXPECT_EQ(actual, id == input ? value : (value + 1) * 2);
+        }
+    }
+}
+
+TEST(VgfWorkload, ScenarioMergesBufferAliasGroupsAcrossDispatches) {
+    TempFolder folder("vgf_scenario_aliases");
+    Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
+    const vk::raii::Buffer probe(context.device(),
+                                 vk::BufferCreateInfo({}, sizeof(int32_t), vk::BufferUsageFlagBits::eStorageBuffer));
+    const auto base = std::max(vk::DeviceSize{128}, probe.getMemoryRequirements().alignment) * 16;
+    auto builder = createScenarioBuilder();
+    const auto input = builder->addBuffer({"input", sizeof(int32_t), base});
+    const auto unused = builder->addBuffer({"unused", sizeof(int32_t), 2 * base});
+    const auto firstSentinel = builder->addBuffer({"sentinel A", sizeof(int32_t), 3 * base});
+    const auto secondSentinel = builder->addBuffer({"sentinel B", sizeof(int32_t), 4 * base});
+    const auto a = builder->createMemoryGroup();
+    const auto b = builder->createMemoryGroup();
+    builder->addResourceToMemoryGroup(a, input);
+    builder->addResourceToMemoryGroup(a, firstSentinel);
+    builder->addResourceToMemoryGroup(b, unused);
+    builder->addResourceToMemoryGroup(b, secondSentinel);
+    VgfInfo info;
+    info.src = makeTwoSegmentVgf(folder, false, 17, true);
+    const auto vgf = builder->addVgf(info);
+    std::vector<BufferId> outputs;
+    for (int i = 0; i < 2; ++i) {
+        const auto output = builder->addBuffer({"output", sizeof(int32_t)});
+        outputs.push_back(output);
+        DispatchVgfData dispatch(vgf);
+        dispatch.bindings = {{0, 17, input, {}, vk::DescriptorType::eStorageBuffer},
+                             {0, 29, output, {}, vk::DescriptorType::eStorageBuffer},
+                             {0, 99, unused, {}, vk::DescriptorType::eStorageBuffer}};
+        builder->addDispatchVgf(std::move(dispatch));
+    }
+    auto scenario = builder->build(ScenarioOptions{});
+    const int32_t sentinel = 123;
+    for (const auto id : {unused, firstSentinel, secondSentinel}) {
+        scenario->upload(id, {reinterpret_cast<const std::byte *>(&sentinel), sizeof(sentinel)});
+    }
+    const auto read = [&](BufferId id) {
+        const auto result = scenario->download(id);
+        int32_t value = 0;
+        EXPECT_EQ(result.data.size(), sizeof(value));
+        std::memcpy(&value, result.data.data(), sizeof(value));
+        return value;
+    };
+    for (const int32_t value : {3, 7}) {
+        scenario->upload(input, {reinterpret_cast<const std::byte *>(&value), sizeof(value)});
+        scenario->run(2, false);
+        for (const auto output : outputs) {
+            EXPECT_EQ(read(output), (value + 1) * 2);
+        }
+        EXPECT_EQ(read(input), value);
+        for (const auto id : {unused, firstSentinel, secondSentinel}) {
+            EXPECT_EQ(read(id), sentinel);
         }
     }
 }

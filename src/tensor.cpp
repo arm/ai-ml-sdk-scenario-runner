@@ -277,7 +277,8 @@ void Tensor::setup(const Context &ctx, std::shared_ptr<ResourceMemoryManager> me
         _usageFlags |= vk::TensorUsageFlagBitsARM::eDataGraph;
     }
 
-    if (_memoryManager->hasImageMetadata() && _tiling == vk::TensorTilingARM::eOptimal) {
+    if ((_memoryManager->hasImageMetadata() || _memoryManager->isImageAliased()) &&
+        _tiling == vk::TensorTilingARM::eOptimal) {
         _usageFlags |= vk::TensorUsageFlagBitsARM::eImageAliasing;
     }
 

@@ -576,6 +576,17 @@ dispatch_vgf
 The ``dispatch_vgf`` command dispatches a compiled graph using the proposed
 ML extensions for Vulkan®.
 
+VGF dispatches without shape inference or deferred alias layouts record through
+workload-lib. Dispatches with inferred shapes or tensor/image alias groups retain
+the existing direct execution path during the migration. This also applies when
+their bound resources share such an alias group with another dispatch. Executor
+selection happens before resource setup; workload-lib errors do not switch paths.
+
+With workload-lib execution, ``implicit_barrier`` controls the memory barrier
+after the whole VGF dispatch. Disabling it leaves synchronization with subsequent
+commands to the scenario. Workload-lib still records dependencies between VGF
+segments according to their executable settings.
+
 .. code-block::
 
   dispatch_vgf: {

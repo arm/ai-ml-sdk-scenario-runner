@@ -26,10 +26,13 @@
 #include "resource_manager.hpp"
 #include "scenario_build_data.hpp"
 #include "utils.hpp"
+#include "vgf_binding_map.hpp"
+#include "vgf_bindings.hpp"
 #include "vgf_configuration.hpp"
-
+#include "vgf_memory_plan.hpp"
 #include "workload_compute.hpp"
 #include "workload_data_graph.hpp"
+#include "workload_execution.hpp"
 #include "workload_optical_flow.hpp"
 #include "workload_runtime.hpp"
 
@@ -41,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mlsdk::scenariorunner {
@@ -70,8 +74,8 @@ class ScenarioImpl final : public Scenario {
     TensorData download(TensorId id) const override;
 
   private:
-    using VgfBindings = std::vector<std::vector<TypedBinding>>;
-    using ResolvedVgfBindings = std::unordered_map<size_t, VgfBindings>;
+    using LegacyVgfBindings = std::vector<std::vector<TypedBinding>>;
+    using ResolvedVgfBindings = std::unordered_map<size_t, LegacyVgfBindings>;
 
     friend const Image &detail::getScenarioImage(const Scenario &scenario, ImageId id);
     friend std::unique_ptr<Scenario> detail::createScenario(const ScenarioOptions &options,
@@ -81,7 +85,8 @@ class ScenarioImpl final : public Scenario {
 
     void runIteration(int iteration, int repeatCount, bool dryRun);
     void createComputePipeline(const DispatchComputeData &dispatchCompute, uint32_t &nQueries);
-    void createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries, const VgfBindings &bindings);
+    void prepareLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
+                                  const LegacyVgfBindings &bindings);
     void createDataGraphBinaryPipeline(const DispatchDataGraphBinaryData &dispatchDataGraphBinary, uint32_t &nQueries);
     void createDataGraphPipeline(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries);
     template <typename Dispatch, typename Prepare>
@@ -89,12 +94,16 @@ class ScenarioImpl final : public Scenario {
                                  Prepare prepare);
     void createFragmentPipeline(const DispatchFragmentData &dispatchFragment, uint32_t &nQueries);
     void createOpticalFlowPipeline(const DispatchOpticalFlowData &dispatchOpticalFlow, uint32_t &nQueries);
-    void createPipeline(uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
-                        const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
-                        const ExternalDataGraphBinary *binaryData, uint32_t &nQueries);
+    void prepareLegacyVgfSegment(uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
+                                 const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
+                                 const ExternalDataGraphBinary *binaryData, uint32_t &nQueries);
     void initializeResourceData();
-    void setupVgfResources();
+    void selectVgfExecutionPaths();
+    void setupLegacyVgfResources();
+    void prepareVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries);
     std::optional<Tiling> resolveAliasedTiling(MemoryResourceId resource) const;
+    void importVgfWorkloads();
+    void configureVgfWorkloads();
     ResolvedVgfBindings setupResources();
     void createRuntimeResources();
     void createRuntimeBarriers();
@@ -113,8 +122,14 @@ class ScenarioImpl final : public Scenario {
     void registerAliasedLayoutTransitions(const std::vector<TypedBinding> &bindings);
     void transitionTensorAliases(TensorId id) const;
     const ShaderInfo &getShader(ShaderId id) const;
-    const ShaderInfo *findSubstitutionShader(const std::vector<ResolvedShaderSubstitution> &shaderSubstitutions,
+    const ShaderInfo *findSubstitutionShader(const std::vector<ResolvedShaderSubstitution> &substitutions,
                                              const std::string &moduleName) const;
+
+    struct VgfAliasRequirements {
+        bool requiresLinear = false;
+        bool image = false;
+        bool tensor = false;
+    };
 
     ScenarioOptions _opts;
     Context _ctx;
@@ -125,6 +140,11 @@ class ScenarioImpl final : public Scenario {
     std::vector<detail::ResourceInitialization> _initializations;
     std::vector<detail::ResourceOutput> _outputs;
     std::vector<detail::ScenarioCommand> _commands;
+    // Command addresses remain stable throughout setup; each dispatch owns its session.
+    std::unordered_map<const DispatchVgfData *, std::shared_ptr<WorkloadExecution>> _vgfExecutions;
+    // Selected before setup; configuration failures never change the executor.
+    std::unordered_set<const DispatchVgfData *> _legacyVgfDispatches;
+    std::unordered_map<MemoryResourceId, VgfAliasRequirements> _vgfAliasRequirements;
     std::shared_ptr<PipelineCache> _pipelineCache;
     // Compute owns executions; destroy them before the bridge and SR resources.
     std::shared_ptr<WorkloadRuntime> _workloadRuntime;
@@ -209,18 +229,6 @@ class Creator final : public IResourceCreator {
     ResourceManager &_resources;
 };
 
-template <typename Key>
-MemoryGroupId getOrCreateMemoryGroup(GroupManager &groupManager, std::unordered_map<Key, MemoryGroupId> &memoryGroupIds,
-                                     const Key &key) {
-    const auto existingGroup = memoryGroupIds.find(key);
-    if (existingGroup != memoryGroupIds.end()) {
-        return existingGroup->second;
-    }
-    const auto group = groupManager.createMemoryGroup();
-    memoryGroupIds.emplace(key, group);
-    return group;
-}
-
 template <typename Id>
 Id resolveResourceUid(const std::unordered_map<Guid, TypedResourceId> &resourceIds, std::string_view uid,
                       std::string_view resourceType, std::string_view operation) {
@@ -291,6 +299,12 @@ ScenarioImpl::ScenarioImpl(const ScenarioOptions &opts, detail::ScenarioBuildDat
       _resources{std::move(buildData.resources)}, _resourceIds{std::move(buildData.resourceIds)},
       _initializations{std::move(buildData.initializations)}, _outputs{std::move(buildData.outputs)},
       _commands{std::move(buildData.commands)}, _compute(_ctx), _groupManager{std::move(buildData.groupManager)} {
+    if (_opts.enablePipelineCaching) {
+        mlsdk::logging::info("Load Pipeline Cache");
+        PerfCounterGuard guard(_perfCounters, "Load Pipeline Cache.", "Load Pipeline Cache");
+        _pipelineCache = std::make_shared<PipelineCache>(_ctx, _opts.pipelineCachePath, _opts.clearPipelineCache,
+                                                         _opts.failOnPipelineCacheMiss);
+    }
     auto resolvedBindings = setupResources();
     initializeResourceData();
     setupRuntimeCommands(resolvedBindings);
@@ -482,7 +496,7 @@ void ScenarioImpl::initializeResourceData() {
         std::visit(initialize, initialization);
     }
 
-    // VGF intermediates and builder images may have no initialization data.
+    // Legacy VGF intermediates and builder images may have no initialization data.
     // Establish their layout before pipeline creation and descriptor updates.
     for (const auto &entry : _resources.images()) {
         const auto &image = _dataManager.getImage(entry.id);
@@ -492,47 +506,180 @@ void ScenarioImpl::initializeResourceData() {
     }
 }
 
-void ScenarioImpl::setupVgfResources() {
-    for (const auto &[id, info] : _resources.vgfs()) {
-        PerfCounterGuard guard(_perfCounters, "Parse VGF: " + info.debugName, "Scenario Setup");
-        _dataManager.createVgfView(id, info);
+void ScenarioImpl::selectVgfExecutionPaths() {
+    std::unordered_set<MemoryResourceId> deferredAliasResources;
+    for (const auto &command : _commands) {
+        const auto *dispatch = std::get_if<DispatchVgfData>(&command);
+        if (!dispatch) {
+            continue;
+        }
+        const auto &source = *_resources.get(dispatch->vgf).src;
+        validateVgfBinaryDispatch(source, *dispatch, _opts.failOnPipelineCacheMiss);
+        const auto deferredGroups = source.tensorImageAliasGroups();
+        if (source.hasResolvedOverrides() || !deferredGroups.empty()) {
+            _legacyVgfDispatches.insert(dispatch);
+        }
+        std::unordered_map<uint32_t, std::vector<MemoryResourceId>> groups;
+        VgfBindingMap bindings(source.getModelInterface());
+        for (const auto &binding : dispatch->bindings) {
+            bindings.add(binding);
+            if (!source.getModelInterfaceMrtIndex(binding.id)) {
+                continue;
+            }
+            if (const auto alias = source.getModelResourceAliasGroup(binding.id)) {
+                groups[*alias].push_back(binding.resource);
+                if (std::find(deferredGroups.begin(), deferredGroups.end(), *alias) != deferredGroups.end()) {
+                    deferredAliasResources.insert(binding.resource);
+                }
+            }
+        }
+        for (const auto &group : groups) {
+            for (const auto resource : group.second) {
+                detail::validateMemoryGroupResource(_resources, resource);
+            }
+            _groupManager.mergeResourceGroups(group.second);
+        }
     }
 
-    Creator vgfResourceCreator{_resources};
-    // Per VGF, map VGF alias group IDs to runtime memory group IDs.
-    std::unordered_map<VgfId, std::unordered_map<uint32_t, MemoryGroupId>> vgfMemoryGroupIds;
+    // All external VGF/SR groups must be joined before checking their members.
+    for (const auto &command : _commands) {
+        const auto *dispatch = std::get_if<DispatchVgfData>(&command);
+        if (!dispatch || _legacyVgfDispatches.count(dispatch)) {
+            continue;
+        }
+        const auto &source = *_resources.get(dispatch->vgf).src;
+        for (const auto &binding : dispatch->bindings) {
+            if (!source.getModelInterfaceMrtIndex(binding.id)) {
+                continue;
+            }
+            if (const auto group = _groupManager.getGroupForResource(binding.resource)) {
+                const auto members = _groupManager.getResourcesInGroup(*group);
+                if (std::any_of(members.begin(), members.end(), [&](const auto &member) {
+                        return deferredAliasResources.count(member) ||
+                               (members.size() > 1 && !std::holds_alternative<BufferId>(member));
+                    })) {
+                    _legacyVgfDispatches.insert(dispatch);
+                }
+            }
+        }
+    }
+}
 
-    const auto setupVgfDispatch = [&](VgfId vgf, const std::vector<TypedBinding> &bindings) {
-        const auto &vgfView = _dataManager.getVgfView(vgf);
-        auto [creationResultIt, created] = _vgfResourceCreationResults.try_emplace(vgf);
+void ScenarioImpl::setupLegacyVgfResources() {
+    Creator vgfResourceCreator{_resources};
+    for (const auto &command : _commands) {
+        const auto *dispatch = std::get_if<DispatchVgfData>(&command);
+        if (!dispatch || !_legacyVgfDispatches.count(dispatch)) {
+            continue;
+        }
+
+        const auto &vgfView = _dataManager.getVgfView(dispatch->vgf);
+        auto [creationResultIt, created] = _vgfResourceCreationResults.try_emplace(dispatch->vgf);
         if (created) {
             creationResultIt->second = vgfView.createIntermediateResources(vgfResourceCreator);
         }
-        const auto &creationResult = creationResultIt->second;
-        for (const auto &[aliasGroupId, resourceIds] : creationResult.memoryGroups) {
-            auto &aliasGroupIds = vgfMemoryGroupIds[vgf];
-            const auto group = getOrCreateMemoryGroup(_groupManager, aliasGroupIds, aliasGroupId);
-            for (const auto &resourceId : resourceIds) {
-                detail::addResourceToMemoryGroup(_groupManager, _resources, group, resourceId);
-            }
-        }
+        auto groups = creationResultIt->second.memoryGroups;
 
         // External resources are resolved for each dispatch because bindings may differ.
-        for (const auto &binding : bindings) {
-            const auto aliasGroupId = vgfView.getModelResourceAliasGroup(binding.id);
-            if (!aliasGroupId.has_value()) {
-                continue;
+        for (const auto &binding : dispatch->bindings) {
+            if (const auto aliasGroupId = vgfView.getModelResourceAliasGroup(binding.id)) {
+                groups[*aliasGroupId].push_back(binding.resource);
             }
-            const auto resourceId = binding.resource;
-            auto &aliasGroupIds = vgfMemoryGroupIds[vgf];
-            const auto group = getOrCreateMemoryGroup(_groupManager, aliasGroupIds, *aliasGroupId);
-            detail::addResourceToMemoryGroup(_groupManager, _resources, group, resourceId);
         }
-    };
+        for (const auto &group : groups) {
+            for (const auto resource : group.second) {
+                detail::validateMemoryGroupResource(_resources, resource);
+            }
+            _groupManager.mergeResourceGroups(group.second);
+        }
+    }
+}
 
+void ScenarioImpl::importVgfWorkloads() {
     for (const auto &command : _commands) {
-        if (const auto *dispatch = std::get_if<DispatchVgfData>(&command)) {
-            setupVgfDispatch(dispatch->vgf, dispatch->bindings);
+        const auto *dispatch = std::get_if<DispatchVgfData>(&command);
+        if (!dispatch || _legacyVgfDispatches.count(dispatch)) {
+            continue;
+        }
+        const auto &source = *_resources.get(dispatch->vgf).src;
+
+        auto execution =
+            WorkloadExecution::fromVgf(workloadRuntime(), _resources.get(dispatch->vgf).src, workloadSessionOptions());
+        VgfBindingMap bindings(source.getModelInterface());
+        for (const auto &binding : dispatch->bindings) {
+            bindings.add(binding);
+        }
+        for (const auto resource : execution->workload().resources()) {
+            if (resource.requirements().requiresBoundMemoryInfo() && bindings.hasResourceBinding(resource.index())) {
+                auto &aliases = _vgfAliasRequirements[bindings.at(resource.index()).resource];
+                const auto collect = [&](workloadlib::ResourceRequirementsView requirements) {
+                    switch (requirements.kind()) {
+                    case workloadlib::ResourceKind::StorageBuffer:
+                        aliases.requiresLinear = true;
+                        break;
+                    case workloadlib::ResourceKind::Tensor:
+                        aliases.tensor = true;
+                        aliases.requiresLinear |= !requirements.asTensor().stride().empty();
+                        break;
+                    case workloadlib::ResourceKind::Image:
+                        aliases.image = true;
+                        break;
+                    default:
+                        break;
+                    }
+                };
+                collect(resource.requirements());
+                for (uint32_t i = 0; i < resource.aliasPeerCount(); ++i) {
+                    collect(resource.aliasPeer(i).requirements());
+                }
+            }
+        }
+        _vgfExecutions.emplace(dispatch, std::move(execution));
+    }
+}
+
+void ScenarioImpl::configureVgfWorkloads() {
+    for (const auto &command : _commands) {
+        const auto *dispatch = std::get_if<DispatchVgfData>(&command);
+        if (!dispatch || _legacyVgfDispatches.count(dispatch)) {
+            continue;
+        }
+
+        const auto source = _resources.get(dispatch->vgf).src;
+        const auto options = workloadSessionOptions();
+        const auto &execution = _vgfExecutions.at(dispatch);
+        const VgfBindings adapter(*source, execution->workload(), _dataManager, dispatch->bindings);
+        PerfCounterGuard guard(_perfCounters, "Create VGF Workload: " + dispatch->debugName, "Pipeline Setup");
+        adapter.setResourceTilings(execution->session());
+        configureVgfAliasLayouts(adapter, execution->session(), _dataManager, _groupManager);
+        configureVgfExecutables(*execution, _resources.get(dispatch->vgf), *dispatch, _resources);
+        // DataManager owns mappings until after Compute and the retained executions.
+        bindVgfDataGraphBinaries(*execution, *dispatch, _dataManager);
+        try {
+            execution->session().configure();
+        } catch (const vk::SystemError &error) {
+            if (options.failOnCompileRequired &&
+                error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
+                throw std::runtime_error("Pipeline cache miss for VGF workload: " + dispatch->debugName);
+            }
+            throw;
+        }
+        for (const auto executable : execution->workload().executables()) {
+            checkWorkloadPipelineCache(execution->session(), executable,
+                                       dispatch->debugName + '/' + std::string(executable.name()));
+        }
+        std::unordered_map<ResourceMemoryManager *, VgfMemoryPlan> plans;
+        for (const auto &peer : adapter.aliasMemoryRequirements(execution->session())) {
+            const auto backing = _groupManager.getMemoryManager(peer.resource);
+            // Image-backed tensors start at the image's subresource offset;
+            // other peers retain the legacy allocation-relative zero placement.
+            const auto offset = vgfAliasPeerOffset(peer.peer.requirements().kind(), *backing).value_or(0);
+            plans[backing.get()].addAliasPeer(peer.requirements, 0, offset);
+        }
+        // Each plan updates independent backing; iteration order is irrelevant.
+        // NOLINTNEXTLINE(bugprone-nondeterministic-pointer-iteration-order)
+        for (const auto &[backing, plan] : plans) {
+            plan.apply(*backing);
         }
     }
 }
@@ -545,8 +692,13 @@ std::optional<Tiling> ScenarioImpl::resolveAliasedTiling(MemoryResourceId resour
     const auto peers = _groupManager.getResourcesInGroup(*group);
     const bool aliasesBuffer = std::any_of(peers.begin(), peers.end(),
                                            [](const auto &peer) { return std::holds_alternative<BufferId>(peer); });
+    const bool requiresLinear = std::any_of(peers.begin(), peers.end(), [&](const auto &peer) {
+        const auto alias = _vgfAliasRequirements.find(peer);
+        return std::holds_alternative<BufferId>(peer) ||
+               (alias != _vgfAliasRequirements.end() && alias->second.requiresLinear);
+    });
     std::optional<Tiling> resolved;
-    if (aliasesBuffer) {
+    if (requiresLinear) {
         resolved = Tiling::Linear;
     }
     for (const auto &peer : peers) {
@@ -560,11 +712,12 @@ std::optional<Tiling> ScenarioImpl::resolveAliasedTiling(MemoryResourceId resour
         if (requested == Tiling::Unknown) {
             continue;
         }
-        if (aliasesBuffer && requested != Tiling::Linear) {
+        if (requiresLinear && requested != Tiling::Linear) {
             const auto debugName = std::visit([&](auto id) { return _resources.get(id).debugName; }, peer);
-            throw std::runtime_error(
-                "Resource '" + debugName + "' in memory group " + std::to_string(group->value()) +
-                " aliases a buffer and requires Linear tiling; explicit non-Linear tiling is unsupported.");
+            const auto *reason = aliasesBuffer ? " aliases a buffer and requires Linear tiling; "
+                                               : " requires Linear tiling for its alias layout; ";
+            throw std::runtime_error("Resource '" + debugName + "' in memory group " + std::to_string(group->value()) +
+                                     reason + "explicit non-Linear tiling is unsupported.");
         }
         if (resolved && *resolved != requested) {
             throw std::runtime_error("Aliased resources must have identical tiling. "
@@ -577,8 +730,25 @@ std::optional<Tiling> ScenarioImpl::resolveAliasedTiling(MemoryResourceId resour
 }
 
 ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
-    setupVgfResources();
+    for (const auto &[id, info] : _resources.vgfs()) {
+        PerfCounterGuard guard(_perfCounters, "Parse VGF: " + info.debugName, "Scenario Setup");
+        _dataManager.createVgfView(id, info);
+    }
+
+    selectVgfExecutionPaths();
+    setupLegacyVgfResources();
+    importVgfWorkloads();
     _groupManager.finalize();
+    for (const auto &[resource, aliases] : _vgfAliasRequirements) {
+        const auto memory = _groupManager.getMemoryManager(resource);
+        memory->markShared();
+        if (aliases.tensor) {
+            memory->markTensorAliased();
+        }
+        if (aliases.image) {
+            memory->markImageAliased();
+        }
+    }
     createRuntimeResources();
 
     // Validate scaled resources before any resource memory is allocated.
@@ -628,7 +798,8 @@ ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
     // Keep results per dispatch: the same VGF can use different external resources.
     ResolvedVgfBindings resolvedBindings;
     for (size_t commandIndex = 0; commandIndex < _commands.size(); ++commandIndex) {
-        if (const auto *dispatch = std::get_if<DispatchVgfData>(&_commands[commandIndex])) {
+        if (const auto *dispatch = std::get_if<DispatchVgfData>(&_commands[commandIndex]);
+            dispatch && _legacyVgfDispatches.count(dispatch)) {
             const auto &vgfView = _dataManager.getVgfView(dispatch->vgf);
             auto &bindings = resolvedBindings[commandIndex];
             const auto &intermediates = _vgfResourceCreationResults.at(dispatch->vgf).intermediateResources;
@@ -651,6 +822,7 @@ ScenarioImpl::ResolvedVgfBindings ScenarioImpl::setupResources() {
     createRuntimeBarriers();
 
     // Allocate resource memory before loading runtime input data.
+    configureVgfWorkloads();
     for (const auto &entry : _resources.tensors()) {
         _dataManager.getTensorMut(entry.id).allocateMemory(_ctx);
     }
@@ -706,12 +878,6 @@ void ScenarioImpl::checkWorkloadPipelineCache(const workloadlib::Session &sessio
 }
 
 void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindings) {
-    if (_opts.enablePipelineCaching) {
-        mlsdk::logging::info("Load Pipeline Cache");
-        PerfCounterGuard guard(_perfCounters, "Load Pipeline Cache.", "Load Pipeline Cache");
-        _pipelineCache = std::make_shared<PipelineCache>(_ctx, _opts.pipelineCachePath, _opts.clearPipelineCache,
-                                                         _opts.failOnPipelineCacheMiss);
-    }
     // Setup commands
     mlsdk::logging::info("Setup commands");
 
@@ -733,7 +899,13 @@ void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindi
             }
             _compute.registerPipelineBarrier(data, _dataManager, std::move(imageLayouts));
         },
-        [&](const DispatchVgfData &data) { createVgfPipeline(data, nQueries, resolvedBindings.at(commandIndex)); },
+        [&](const DispatchVgfData &data) {
+            if (_legacyVgfDispatches.count(&data)) {
+                prepareLegacyVgfDispatch(data, nQueries, resolvedBindings.at(commandIndex));
+            } else {
+                prepareVgfDispatch(data, nQueries);
+            }
+        },
         [&](const DispatchDataGraphBinaryData &data) { createDataGraphBinaryPipeline(data, nQueries); },
         [&](const DispatchDataGraphData &data) { createDataGraphPipeline(data, nQueries); },
         [&](const DispatchFragmentData &data) { createFragmentPipeline(data, nQueries); },
@@ -884,10 +1056,47 @@ void ScenarioImpl::createFragmentPipeline(const DispatchFragmentData &dispatchFr
     mlsdk::logging::debug("Graphics Pipeline: " + fragmentShaderInfo.debugName + " created");
 }
 
-void ScenarioImpl::createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
-                                     const VgfBindings &bindings) {
+void ScenarioImpl::prepareVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries) {
+    auto execution = _vgfExecutions.at(&dispatchVgf);
+    const VgfBindings adapter(_dataManager.getVgfView(dispatchVgf.vgf), execution->workload(), _dataManager,
+                              dispatchVgf.bindings);
+    auto bindings = execution->session().createBindingSet();
+    std::vector<VgfBindings::AliasPeerPlacement> placements;
+    for (const auto &entry : adapter.resources()) {
+        for (uint32_t i = 0; i < entry.resource.aliasPeerCount(); ++i) {
+            const auto peer = entry.resource.aliasPeer(i);
+            const auto memory = _groupManager.getMemoryManager(entry.binding.resource);
+            if (const auto offset = vgfAliasPeerOffset(peer.requirements().kind(), *memory)) {
+                placements.push_back({peer, *offset});
+            }
+        }
+    }
+
+    // Borrow the whole allocation for every member of the same alias group.
+    adapter.bind(
+        bindings,
+        [&](MemoryResourceId resource) {
+            const auto backing = _groupManager.getMemoryManager(resource);
+            return workloadlib::BoundMemoryInfo{*backing->getDeviceMemory(), 0, backing->getMemSize()};
+        },
+        placements);
+    bindVgfPushConstants(*execution, bindings, dispatchVgf, _dataManager);
+    execution->prepare(bindings);
+    registerAliasedLayoutTransitions(dispatchVgf.bindings);
+
+    // Replay transitions from SR's tracked layout. WL restores General after
+    // its internal transitions, before the next SR command consumes the image.
+    for (const auto &entry : adapter.resources()) {
+        if (const auto *id = std::get_if<ImageId>(&entry.binding.resource)) {
+            _compute.registerImageLayoutTransition(_dataManager.getImage(*id), vk::ImageLayout::eGeneral);
+        }
+    }
+    _compute.registerVgfExecution(std::move(execution), dispatchVgf.debugName, nQueries, dispatchVgf.implicitBarrier);
+}
+
+void ScenarioImpl::prepareLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
+                                            const LegacyVgfBindings &bindings) {
     const VgfView &vgfView = _dataManager.getVgfView(dispatchVgf.vgf);
-    validateVgfBinaryDispatch(vgfView, dispatchVgf, _opts.failOnPipelineCacheMiss);
 
     for (uint32_t segmentIndex = 0; segmentIndex < vgfView.getNumSegments(); ++segmentIndex) {
         auto moduleName = vgfView.getModuleName(segmentIndex);
@@ -895,7 +1104,7 @@ void ScenarioImpl::createVgfPipeline(const DispatchVgfData &dispatchVgf, uint32_
         const auto binaryForSegment = dispatchVgf.dataGraphBinaries.find(segmentIndex);
         const auto *binaryData =
             binaryForSegment == dispatchVgf.dataGraphBinaries.end() ? nullptr : &binaryForSegment->second;
-        createPipeline(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, nQueries);
+        prepareLegacyVgfSegment(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, nQueries);
     }
 }
 
@@ -975,9 +1184,10 @@ void ScenarioImpl::createOpticalFlowPipeline(const DispatchOpticalFlowData &disp
     mlsdk::logging::debug("Optical Flow Pipeline: " + dispatch.debugName + " created");
 }
 
-void ScenarioImpl::createPipeline(const uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
-                                  const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
-                                  const ExternalDataGraphBinary *binaryData, uint32_t &nQueries) {
+void ScenarioImpl::prepareLegacyVgfSegment(const uint32_t segmentIndex,
+                                           const std::vector<TypedBinding> &sequenceBindings, const VgfView &vgfView,
+                                           const DispatchVgfData &dispatchVgf,
+                                           const ExternalDataGraphBinary *binaryData, uint32_t &nQueries) {
     registerAliasedLayoutTransitions(sequenceBindings);
     const auto profileName = dispatchVgf.debugName + '/' + vgfView.getSegmentName(segmentIndex);
     const Compute::PipelineCreateArguments args{

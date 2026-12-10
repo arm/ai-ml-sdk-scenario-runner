@@ -54,6 +54,7 @@ class GroupManager {
 class ResourceManager;
 
 namespace detail {
+void validateMemoryGroupResource(const ResourceManager &resources, MemoryResourceId resource);
 void addResourceToMemoryGroup(GroupManager &groups, const ResourceManager &resources, MemoryGroupId group,
                               MemoryResourceId resource);
 } // namespace detail

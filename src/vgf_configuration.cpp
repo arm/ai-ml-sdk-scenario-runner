@@ -6,12 +6,15 @@
 
 #include "data_manager.hpp"
 #include "glsl_compiler.hpp"
+#include "group_manager.hpp"
+#include "vgf_bindings.hpp"
 #ifdef SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT
 #    include "hlsl_compiler.hpp"
 #endif
 #include "logging.hpp"
 #include "resource_manager.hpp"
 #include "utils.hpp"
+#include "workload_data_graph.hpp"
 #include "workload_execution.hpp"
 
 #include <algorithm>
@@ -107,6 +110,65 @@ ShaderInfo resolveVgfShaderConfiguration(const VgfInfo &vgf, const DispatchVgfDa
     return shader;
 }
 
+std::optional<vk::DeviceSize> vgfAliasPeerOffset(workloadlib::ResourceKind kind, const ResourceMemoryManager &backing) {
+    if (kind == workloadlib::ResourceKind::Tensor) {
+        return backing.getSubresourceOffset();
+    }
+    return std::nullopt;
+}
+
+void configureVgfAliasLayouts(const VgfBindings &adapter, workloadlib::Session &session, const DataManager &resources,
+                              GroupManager &groups) {
+    for (const auto &entry : adapter.resources()) {
+        if (!entry.aliasGroup && !groups.isAliased(entry.binding.resource)) {
+            continue;
+        }
+
+        const auto memory = groups.getMemoryManager(entry.binding.resource);
+        bool linear = true;
+        if (const auto *image = std::get_if<ImageId>(&entry.binding.resource)) {
+            linear = resources.getImage(*image).tiling() == vk::ImageTiling::eLinear;
+        } else if (const auto *tensor = std::get_if<TensorId>(&entry.binding.resource)) {
+            linear = resources.getTensor(*tensor).tiling() == vk::TensorTilingARM::eLinear;
+        }
+        if (linear && memory->isImageAliased() && !memory->hasImageMetadata() &&
+            std::holds_alternative<TensorId>(entry.binding.resource)) {
+            throw std::runtime_error(
+                "TODO(VGF_ALIAS_STRIDES): linear tensor backing needs the workload-owned image layout");
+        }
+        if (!linear || !memory->hasImageMetadata()) {
+            continue;
+        }
+
+        if (const auto *id = std::get_if<TensorId>(&entry.binding.resource)) {
+            const auto declared = entry.resource.requirements().asTensor().stride();
+            const auto &actual = resources.getTensor(*id).dimStrides();
+            if (!std::equal(declared.begin(), declared.end(), actual.begin(), actual.end())) {
+                for (const auto executable : session.workload().executables()) {
+                    if (executable.type() != workloadlib::ExecutableKind::Graph) {
+                        continue;
+                    }
+                    for (uint32_t i = 0; i < executable.interfaceDescriptorBindingCount(); ++i) {
+                        if (executable.interfaceDescriptorBinding(i).resourceIndex == entry.resource.index()) {
+                            throw std::runtime_error("TODO(VGF_ALIAS_STRIDES): graph tensor binding needs public "
+                                                     "resource stride overrides");
+                        }
+                    }
+                }
+            }
+        }
+        for (uint32_t i = 0; i < entry.resource.aliasPeerCount(); ++i) {
+            const auto peer = entry.resource.aliasPeer(i);
+            const auto requirements = peer.requirements();
+            if (requirements.kind() == workloadlib::ResourceKind::Tensor) {
+                const auto shape = requirements.asTensor().shape();
+                session.setTensorStrides(
+                    peer, tensorStridesForImage({shape.begin(), shape.end()}, requirements.format(), *memory));
+            }
+        }
+    }
+}
+
 void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
                              const ResourceManager &resources) {
     auto &session = execution.session();
@@ -137,6 +199,13 @@ void configureVgfExecutables(WorkloadExecution &execution, const VgfInfo &vgf, c
         // defaults and a zero push range, rather than the imported VGF values.
         session.setSpecializationInfo(executable, specializationInfo(shader.specializationConstants));
         session.setPushConstantSize(executable, shader.pushConstantsSize);
+    }
+}
+
+void bindVgfDataGraphBinaries(WorkloadExecution &execution, const DispatchVgfData &dispatch,
+                              const DataManager &resources) {
+    for (const auto &[index, selection] : dispatch.dataGraphBinaries) {
+        bindDataGraphBinary(execution.session(), execution.workload().executable(index), selection, resources);
     }
 }
 
