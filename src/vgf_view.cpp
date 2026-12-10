@@ -91,19 +91,6 @@ constexpr vk::DescriptorType getVkDescriptorType(vgflib::DescriptorType descript
     }
 }
 
-std::string formatShape(const std::vector<int64_t> &shape) {
-    std::string s;
-    s += '[';
-    for (size_t i = 0; i < shape.size(); ++i) {
-        if (i > 0) {
-            s += ", ";
-        }
-        s += std::to_string(shape[i]);
-    }
-    s += ']';
-    return s;
-}
-
 std::vector<int64_t> getScenarioImageShape(const vgflib::DataView<int64_t> &vgfShape, vk::Format format) {
     if (vgfShape.size() != 3 && vgfShape.size() != 4) {
         throw std::runtime_error("VGF image resources must have shape [H, W, C] or [1, H, W, C]");
@@ -332,15 +319,27 @@ std::string VgfView::getSegmentName(uint32_t segmentIndex) const {
 }
 
 bool VgfView::hasTensorIntermediates(bool scaledOnly) const {
+    return findTensorIntermediate(scaledOnly, /*unresolvedOnly=*/false).has_value();
+}
+
+std::optional<uint32_t> VgfView::findUnresolvedTensorIntermediate() const {
+    return findTensorIntermediate(/*scaledOnly=*/false, /*unresolvedOnly=*/true);
+}
+
+std::optional<uint32_t> VgfView::findTensorIntermediate(bool scaledOnly, bool unresolvedOnly) const {
     for (uint32_t resourceIndex = 0; resourceIndex < resourceTableDecoder->size(); ++resourceIndex) {
         if (resourceTableDecoder->getCategory(resourceIndex) == vgflib::ResourceCategory::INTERMEDIATE &&
-            resourceTableDecoder->getDescriptorType(resourceIndex).value_or(DESCRIPTOR_TYPE_UNKNOWN) ==
-                DESCRIPTOR_TYPE_TENSOR_ARM &&
-            (!scaledOnly || resourceTableDecoder->getScaledTensorConfigHandle(resourceIndex))) {
-            return true;
+            isTensorResource(resourceIndex) &&
+            (!scaledOnly || resourceTableDecoder->getScaledTensorConfigHandle(resourceIndex)) &&
+            (!unresolvedOnly || !isConcreteShape(getTensorShape(resourceIndex)))) {
+            return resourceIndex;
         }
     }
-    return false;
+    return std::nullopt;
+}
+
+bool VgfView::isTensorResource(uint32_t mrtIndex) const {
+    return resourceTableDecoder->getDescriptorType(mrtIndex) == DESCRIPTOR_TYPE_TENSOR_ARM;
 }
 
 bool VgfView::hasSPVModule(uint32_t segmentIndex) const {
@@ -500,10 +499,7 @@ VgfView::DescriptorBindingMrtMap VgfView::getSegmentMrtIndexes(uint32_t segmentI
 
 bool VgfView::hasImageBindings(uint32_t segmentIndex) const {
     const auto bindings = getBindings(segmentIndex);
-    return std::any_of(bindings.begin(), bindings.end(), [](const auto &binding) {
-        return binding.descriptorType == vk::DescriptorType::eCombinedImageSampler ||
-               binding.descriptorType == vk::DescriptorType::eStorageImage;
-    });
+    return std::any_of(bindings.begin(), bindings.end(), [](const auto &binding) { return binding.isImage(); });
 }
 
 std::optional<uint32_t> VgfView::getModelInterfaceMrtIndex(uint32_t bindingId) const {

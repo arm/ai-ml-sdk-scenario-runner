@@ -13,6 +13,7 @@
 #include "vgf-utils/memory_map.hpp"
 #include "vgf-utils/numpy.hpp"
 #include "vulkan/vulkan_raii.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
@@ -86,6 +87,12 @@ vgfutils::numpy::DType getDTypeFromVkFormat(vk::Format format);
  *
  */
 uint64_t totalElementsFromShape(const std::vector<int64_t> &shape);
+
+template <typename Shape> bool isConcreteShape(const Shape &shape) {
+    return std::all_of(shape.begin(), shape.end(), [](int64_t dim) { return dim > 0; });
+}
+
+std::string formatShape(const std::vector<int64_t> &shape);
 
 /** Find the memory index in a device that fulfills the required
  * properties
