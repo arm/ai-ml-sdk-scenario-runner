@@ -25,6 +25,7 @@
 #include "profiling_json_writer.hpp"
 #include "resource_manager.hpp"
 #include "scenario_build_data.hpp"
+#include "shader_loader.hpp"
 #include "utils.hpp"
 #include "vgf_binding_map.hpp"
 #include "vgf_bindings.hpp"

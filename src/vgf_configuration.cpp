@@ -14,7 +14,7 @@
 #endif
 #include "logging.hpp"
 #include "resource_manager.hpp"
-#include "utils.hpp"
+#include "shader_loader.hpp"
 #include "workload_configuration.hpp"
 #include "workload_data_graph.hpp"
 #include "workload_execution.hpp"

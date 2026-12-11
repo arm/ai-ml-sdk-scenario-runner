@@ -105,13 +105,6 @@ std::string formatShape(const std::vector<int64_t> &shape);
  */
 uint32_t findMemoryIdx(const Context &ctx, uint32_t memTypeBits, vk::MemoryPropertyFlags required);
 
-/** Throw an error that identifies the shader and preserves its compiler diagnostics.
- *
- * @param[in] shaderName Name of the shader that failed to compile.
- * @param[in] compilerLog Diagnostics returned by the shader compiler.
- */
-[[noreturn]] void throwShaderCompilationError(const std::string &shaderName, const std::string &compilerLog);
-
 /** Get lowercase file extension for a given path (including leading dot).
  *
  * @param[in] path Path string to get the extension from

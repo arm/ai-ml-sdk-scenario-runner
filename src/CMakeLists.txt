@@ -36,6 +36,7 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     scenario_builder.cpp
     scenario_desc.cpp
     scenario_json_factory.cpp
+    shader_loader.cpp
     shape_inference.cpp
     tensor.cpp
     utils.cpp
