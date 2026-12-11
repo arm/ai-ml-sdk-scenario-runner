@@ -288,7 +288,7 @@ int runScenarioRunner(int argc, const char **argv) {
         if (parser.is_used("--perf-counters-dump-path")) {
             auto perfCountersPath = parser.get("--perf-counters-dump-path");
             scenarioOptions.perfCountersPath = std::filesystem::path(perfCountersPath);
-            if (!std::ofstream(scenarioOptions.perfCountersPath)) {
+            if (!std::ofstream(scenarioOptions.perfCountersPath, std::ios::app)) {
                 throw std::runtime_error("Unable to open perf counters file for writing " + perfCountersPath);
             }
         }
@@ -296,7 +296,7 @@ int runScenarioRunner(int argc, const char **argv) {
         if (parser.is_used("--profiling-dump-path")) {
             auto profilingPath = parser.get("--profiling-dump-path");
             scenarioOptions.profilingPath = std::filesystem::path(profilingPath);
-            if (!std::ofstream(scenarioOptions.profilingPath)) {
+            if (!std::ofstream(scenarioOptions.profilingPath, std::ios::app)) {
                 throw std::runtime_error("Unable to open profiling data file for writing " + profilingPath);
             }
         }

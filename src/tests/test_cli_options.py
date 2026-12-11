@@ -72,6 +72,27 @@ def test_repeat_rejects_invalid_arguments(scenario_runner, options):
     assert "Error while opening scenario file" not in result.stderr
 
 
+def test_missing_scenario_preserves_existing_reports(scenario_runner, tmp_path):
+    counters = tmp_path / "counters.json"
+    profiling = tmp_path / "profiling.json"
+    counters.write_bytes(b'{"previous": "counters"}\n')
+    profiling.write_bytes(b'{"previous": "profiling"}\n')
+
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        scenario_runner.run(
+            "--scenario",
+            tmp_path / "missing.json",
+            "--perf-counters-dump-path",
+            counters,
+            "--profiling-dump-path",
+            profiling,
+        )
+
+    assert "Error while opening scenario file" in exc_info.value.stderr
+    assert counters.read_bytes() == b'{"previous": "counters"}\n'
+    assert profiling.read_bytes() == b'{"previous": "profiling"}\n'
+
+
 def test_graph_profiling_dump_dir_requires_existing_directory(
     scenario_runner, resources_helper
 ):
