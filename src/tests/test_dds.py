@@ -16,6 +16,32 @@ pytestmark = pytest.mark.dds
 
 
 @pytest.mark.parametrize(
+    "dxgi_format, format_id, texel_size",
+    [
+        ("DXGI_FORMAT_R16G16B16A16_SINT", 14, 8),
+        ("DXGI_FORMAT_R8G8B8A8_SNORM", 31, 4),
+        ("DXGI_FORMAT_R8G8B8_SINT_CUSTOM", 134, 3),
+        ("DXGI_FORMAT_R8G8B8_SNORM_CUSTOM", 133, 3),
+        ("DXGI_FORMAT_R8G8_UINT", 50, 2),
+        ("DXGI_FORMAT_R8G8_UNORM", 49, 2),
+        ("DXGI_FORMAT_R8_SNORM", 63, 1),
+        ("DXGI_FORMAT_R8_UNORM", 61, 1),
+    ],
+)
+def test_generate_dds_format(sdk_tools, dxgi_format, format_id, texel_size):
+    width, height = 5, 3
+    dds_file = sdk_tools.generate_dds_file(
+        height, width, "u8", texel_size, dxgi_format, "image.dds"
+    )
+    data = dds_file.read_bytes()
+
+    # The DX10 header follows the 4-byte magic and 124-byte DDS header.
+    dx10_offset = 4 + 124
+    assert int.from_bytes(data[dx10_offset : dx10_offset + 4], "little") == format_id
+    assert len(data) == dx10_offset + 20 + width * height * texel_size
+
+
+@pytest.mark.parametrize(
     "width, height, dsize, data_type, dxgi_format, shader, scenario",
     [
         (
