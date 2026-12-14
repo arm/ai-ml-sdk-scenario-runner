@@ -3,9 +3,9 @@
   "spdxVersion": "SPDX-2.3",
   "name": "ai-ml-sdk-scenario-runner",
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://spdx.org/spdxdocs/ai-ml-sdk-scenario-runner-6369d7e621abc849ab9e",
+  "documentNamespace": "https://spdx.org/spdxdocs/ai-ml-sdk-scenario-runner-d267e890c9ac150e19fe",
   "creationInfo": {
-    "created": "2026-11-02T07:32:56Z",
+    "created": "2026-12-14T13:21:36Z",
     "creators": [
       "Organization: Arm Limited",
       "Tool: mlsdk-source-sbom-generator"
@@ -58,7 +58,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "BSD-3-Clause AND Spencer-94 AND MIT AND NCSA",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "v1.9.2607"
+      "versionInfo": "v1.10.2611"
     },
     {
       "SPDXID": "SPDXRef-download-stb",
@@ -97,7 +97,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "BSD-3-Clause AND BSD-2-Clause AND MIT AND Apache-2.0 AND (GPL-3.0-or-later WITH Bison-exception-2.2) AND AML-glslang AND MIT-Khronos-old",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "vulkan-sdk-1.4.357.0"
+      "versionInfo": "vulkan-sdk-1.4.363.0"
     },
     {
       "SPDXID": "SPDXRef-json",
@@ -149,7 +149,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "vulkan-sdk-1.4.357.0"
+      "versionInfo": "vulkan-sdk-1.4.363.0"
     },
     {
       "SPDXID": "SPDXRef-spirv-tools",
@@ -159,7 +159,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "9a49b0883b9b635689a85b5647dbfcb223268151"
+      "versionInfo": "vulkan-sdk-1.4.363.0"
     },
     {
       "SPDXID": "SPDXRef-submodule-directxshadercompiler-directx-headers",
@@ -179,7 +179,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "MIT",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "29981f65241605e08b0ede4cfeb999fe3b723c6a"
+      "versionInfo": "fb1379425b16e58dcbdda7be0f8604a7f5cdce78"
     },
     {
       "SPDXID": "SPDXRef-submodule-directxshadercompiler-spirv-tools",
@@ -189,7 +189,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "b707790a898e44038547df54580022fc1cf89c3d"
+      "versionInfo": "340b4c41f92610d914abbf3754ba2354856a580f"
     },
     {
       "SPDXID": "SPDXRef-vulkan-headers",
@@ -199,7 +199,7 @@
       "licenseConcluded": "NOASSERTION",
       "licenseDeclared": "Apache-2.0",
       "copyrightText": "NOASSERTION",
-      "versionInfo": "vulkan-sdk-1.4.357.0"
+      "versionInfo": "vulkan-sdk-1.4.363.0"
     }
   ],
   "relationships": [
