@@ -2,7 +2,7 @@
 
 ---
 
-## Unreleased
+## Version 0.12.0 – *Experimental MXFP, Data-Graph Binaries & Tiling*
 
 ### API Changes
 
@@ -18,27 +18,19 @@
   continuous and timed execution, retaining the latest run's outputs and profiling data.
 - Support optimal tiling for image and tensor resources. Tiling is optimal by
   default unless a buffer alias is present or the tensor is block-scaled.
-- Added experimental block-scaled tensor creation and paired transfers for FP8,
-  FP6, FP4, and MXINT8 values with E8M0 scales through C++, Python, and
-  scenario JSON, including unaliased VGF intermediates.
-  Requires Vulkan® tensors2 and `[32]` blocks.
-- Adapted file loading to the checked VGF `MemoryMap` API, preserving existing
-  scenario errors, pipeline-cache policy, and borrowed-data lifetimes.
-- Added experimental submission of VGF MXFP/E8M0 graph constants through
-  `VK_ARM_tensors2`, with values and scales retained in one constant payload.
-- Added schema validation for block-scaled tensor resources with separate value
-  and scale NumPy files.
+- Added experimental FP4, FP6, FP8 and MXINT8 block-scaled tensors with E8M0
+  scales through C++, Python and scenario JSON, including unaliased VGF
+  intermediates and paired value/scale NumPy I/O and schema validation.
+  Python `TensorData` exposes separate payloads and `BlockScalingInfo` metadata.
+  VGF graph constants retain values and scales in one payload. Requires
+  `VK_ARM_tensors2` and 32-value blocks.
+- Adapted file loading to the checked VGF `MemoryMap` API, preserving scenario
+  errors, pipeline-cache policy and borrowed-data lifetimes.
 - Added `VK_KHR_portability_enumeration` to the extensions accepted by
   `--disable-extension`.
-- Added experimental standalone data-graph-binary dispatch from a file-backed
-  binary resource with an optional pipeline selector.
-- Added experimental per-segment raw-data binary references for VGF graph
-  segments, retaining shader-backed graph and compute segments in the same
-  dispatch.
-- Added experimental scenario JSON parsing for FP4, FP6, and MXINT8 tensor format names.
-- Added experimental paired NumPy file I/O for MXFP value and E8M0 scale planes.
-- Added experimental Python `TensorData` with separate host value and scale payloads, and
-  block-scale metadata through `TensorData.block_scaling` and `BlockScalingInfo`.
+- Added experimental data-graph binary dispatch from file-backed resources
+  with an optional pipeline selector, plus per-segment raw-data binary references
+  in VGF dispatches alongside shader-backed graph and compute segments.
 
 ### Bug Fixes
 
@@ -46,11 +38,10 @@
   checks their paths before loading the scenario.
 - Accept an optical-flow `mean_flow_l1_norm_hint` equal to the larger input
   image dimension in scenario JSON.
-- Prefer the dependency checkout's Vulkan® headers on Darwin, including when
-  workload-lib creates the header target, to avoid compiling out block-scaled
-  tensor support when older installed headers take precedence.
-- Fixed mip generation from a base image when the width or height reaches one
-  texel before the final mip level.
+- Fixed mipmapped image initialization and generation, including dimensions
+  reaching one texel early and devices without image-blit support. Capability
+  checks and automatic tiling selection preserve later partial mip uploads
+  whenever compatible tiling is available.
 - Set the optical flow hint grid size only when a motion-vector hint is supplied.
 - Report the group ID, resource names and conflicting tilings when runtime alias
   tiling validation fails during setup.
@@ -60,16 +51,12 @@
   during scenario JSON loading.
 - Reject empty binding resource references during schema validation.
 - Allow optical-flow image bindings to specify mip levels in schema validation.
-- Fixed some VGF intermediate images not being intialised correctly, resulting
+- Fixed some VGF intermediate images not being initialized correctly, resulting
   in UNDEFINED layout when used.
 - Fixed VGF shader substitutions to match individual modules, allowing
   embedded shaders and substituted shaders in the same dispatch.
 - Fixed loading of zero-byte pipeline cache files to warn and create a fresh
   cache instead of failing to memory map the empty file.
-- Fixed initialization of empty mipmapped images on devices without image-blit
-  support for their format, and added capability checks when generating missing
-  mip levels. Automatic tiling selection preserves support for later partial
-  mip uploads whenever a compatible tiling is available.
 - Added a clear error when no Vulkan® physical devices are available.
 - Fixed DGB scenario device selection to reject devices without the required
   data graph capabilities or a nonempty compatible queue, and to avoid
@@ -92,6 +79,7 @@
 
 ### Build, Packaging & Dependencies
 
+- Preferred dependency Vulkan® headers on Darwin to expose draft tensor support.
 - **Breaking build change.** Source builds now require CMake 3.31 or later
   and Ninja 1.11 or later. Standalone documentation builds also require
   CMake 3.31 or later.
@@ -105,11 +93,9 @@
   builds.
 - Added `scripts/build.py --pip-package-dir` to select where generated wheels
   are written.
-- Limited wheel-native builds to the Python extension and packaged CLI payload
-  instead of building every default CMake target.
-- Reused native libraries and tools across Python wheel builds in the same
-  platform and build configuration, keeping binding objects separate per ABI.
-  Preserved the object paths used by ordinary source and coverage builds.
+- Reduced wheel build work to the Python extension and packaged native payload,
+  reusing native libraries and tools within each platform/build configuration
+  while keeping binding objects separate per Python ABI.
 - Fixed HLSL backend linking on Darwin and enabled the HLSL option for native
   and wheel builds on Darwin.
 - Raised the minimum supported Python version from 3.10 to 3.11.
