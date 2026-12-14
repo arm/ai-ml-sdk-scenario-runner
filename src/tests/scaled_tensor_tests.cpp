@@ -8,8 +8,11 @@
 #include "scenario_build_data.hpp"
 #include "scenario_runner/scenario.hpp"
 #include "scenario_runner/scenario_builder.hpp"
+#include "scenario_runner/scenario_json_factory.hpp"
 #include "scoped_dispatcher_hook.hpp"
 #include "tensor.hpp"
+#include "utils.hpp"
+#include "vgf-utils/numpy.hpp"
 #include "vgf-utils/temp_folder.hpp"
 #include "vgf/encoder.hpp"
 #include "vgf/vulkan_helpers.generated.hpp"
@@ -18,16 +21,24 @@
 #include <gtest/gtest.h>
 #include <spirv-tools/libspirv.hpp>
 
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #ifdef VK_ARM_tensors2
 namespace {
 using namespace mlsdk::scenariorunner;
+namespace numpy = mlsdk::vgfutils::numpy;
 namespace vgf = mlsdk::vgflib;
 
 TensorInfo scaledInfo(vk::Format format = vk::Format::eR8SfloatFpencodingFloat8E4M3ARM) {
@@ -299,24 +310,7 @@ TEST(ScaledTensor, InvalidTensorSetupIsRejected) {
     expectError([&] { Tensor{scaledInfo()}.setup(context); }, "tensorBlockScaled");
 }
 
-enum class ScaledVgfAlias { None, Input, Intermediate };
-
-std::filesystem::path scaledVgf(TempFolder &folder, ScaledVgfAlias alias = ScaledVgfAlias::None,
-                                uint32_t blockSize = 32, bool includeImage = false) {
-    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
-    const auto input = encoder->AddInputResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM),
-                                                 vgf::ToFormatType(scaledInfo().format), {64}, {});
-    const auto intermediate = encoder->AddIntermediateResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM),
-                                                               vgf::ToFormatType(scaledInfo().format), {64}, {});
-    for (const auto resource : {input, intermediate}) {
-        encoder->AddScaledTensorConfig(resource, {blockSize}, vgf::ScaleFormat::E8M0);
-    }
-    if (alias != ScaledVgfAlias::None) {
-        encoder->SetAliasGroup(alias == ScaledVgfAlias::Input ? input : intermediate, 1);
-    }
-    const auto in = encoder->AddBindingSlot(3, input);
-    const auto out = encoder->AddBindingSlot(7, intermediate);
-    const auto descriptors = encoder->AddDescriptorSetInfo({in, out});
+std::vector<uint32_t> assembleScaledIdentityGraph() {
     // An identity graph exercises creation without requiring scaled arithmetic operators.
     const std::string assembly = R"(
         OpCapability Shader
@@ -360,9 +354,31 @@ std::filesystem::path scaledVgf(TempFolder &folder, ScaledVgfAlias alias = Scale
     spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
     std::vector<uint32_t> spirv;
     if (!tools.Assemble(assembly, &spirv)) {
-        throw std::runtime_error("Cannot assemble scaled metadata fixture");
+        throw std::runtime_error("Cannot assemble scaled identity graph");
     }
-    const auto module = encoder->AddModule(vgf::ModuleType::GRAPH, "scaled_metadata", "main", spirv);
+    return spirv;
+}
+
+enum class ScaledVgfAlias { None, Input, Intermediate };
+
+std::filesystem::path scaledVgf(TempFolder &folder, ScaledVgfAlias alias = ScaledVgfAlias::None,
+                                uint32_t blockSize = 32, bool includeImage = false) {
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto input = encoder->AddInputResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM),
+                                                 vgf::ToFormatType(scaledInfo().format), {64}, {});
+    const auto intermediate = encoder->AddIntermediateResource(vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM),
+                                                               vgf::ToFormatType(scaledInfo().format), {64}, {});
+    for (const auto resource : {input, intermediate}) {
+        encoder->AddScaledTensorConfig(resource, {blockSize}, vgf::ScaleFormat::E8M0);
+    }
+    if (alias != ScaledVgfAlias::None) {
+        encoder->SetAliasGroup(alias == ScaledVgfAlias::Input ? input : intermediate, 1);
+    }
+    const auto in = encoder->AddBindingSlot(3, input);
+    const auto out = encoder->AddBindingSlot(7, intermediate);
+    const auto descriptors = encoder->AddDescriptorSetInfo({in, out});
+    const auto module =
+        encoder->AddModule(vgf::ModuleType::GRAPH, "scaled_metadata", "main", assembleScaledIdentityGraph());
     std::vector<vgf::BindingSlotRef> inputs{in};
     std::vector<std::string> inputNames{"scaled"};
     if (includeImage) {
@@ -489,6 +505,228 @@ TEST(ScaledTensor, VgfPipelineDescribesBothPlanesWithOneBindingPerTensor) {
         EXPECT_EQ(resource.planes[1].shape, (std::vector<int64_t>{2}));
         EXPECT_EQ(resource.planes[1].format, VK_FORMAT_R8_UFLOAT_FPENCODING_FLOAT8UNSIGNEDE8M0_ARM);
     }
+}
+
+std::shared_ptr<const VgfView> makeScaledIdentityChain(TempFolder &folder) {
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto info = scaledInfo();
+    const auto tensor = vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM);
+    const auto format = vgf::ToFormatType(info.format);
+    const auto input = encoder->AddInputResource(tensor, format, info.shape, {});
+    const auto intermediate = encoder->AddIntermediateResource(tensor, format, info.shape, {});
+    const auto output = encoder->AddOutputResource(tensor, format, info.shape, {});
+    for (const auto resource : {input, intermediate, output}) {
+        encoder->AddScaledTensorConfig(resource, {32}, vgf::ScaleFormat::E8M0);
+    }
+
+    const auto inputBinding = encoder->AddBindingSlot(3, input);
+    const auto intermediateOutput = encoder->AddBindingSlot(7, intermediate);
+    const auto intermediateInput = encoder->AddBindingSlot(3, intermediate);
+    const auto outputBinding = encoder->AddBindingSlot(7, output);
+    const auto producerSet = encoder->AddDescriptorSetInfo({inputBinding, intermediateOutput});
+    const auto consumerSet = encoder->AddDescriptorSetInfo({intermediateInput, outputBinding});
+    encoder->AddModelSequenceInputsOutputs({inputBinding}, {"input"}, {outputBinding}, {"output"});
+
+    const auto module =
+        encoder->AddModule(vgf::ModuleType::GRAPH, "scaled_identity", "main", assembleScaledIdentityGraph());
+    const std::vector<vgf::GraphConstantBindingRef> constants;
+    encoder->AddSegmentInfo(module, "produce", {producerSet}, {inputBinding}, {intermediateOutput}, constants,
+                            {1, 1, 1});
+    encoder->AddSegmentInfo(module, "consume", {consumerSet}, {intermediateInput}, {outputBinding}, constants,
+                            {1, 1, 1});
+    encoder->Finish();
+
+    const auto path = folder.relative("scaled_identity_chain.vgf");
+    {
+        std::ofstream file(path, std::ios::binary);
+        if (!encoder->WriteTo(file) || !file) {
+            throw std::runtime_error("Cannot write scaled identity chain VGF");
+        }
+    }
+    return loadVgfView(path.string());
+}
+
+TEST(ScaledTensor, ScenarioOwnedIntermediatePreservesBothPlanes) {
+    TempFolder folder("sr_scaled_identity_chain");
+    auto builder = createScenarioBuilder();
+    const auto input = builder->addTensor(scaledInfo());
+    const auto output = builder->addTensor(scaledInfo());
+    VgfInfo info;
+    info.src = makeScaledIdentityChain(folder);
+    DispatchVgfData dispatch{builder->addVgf(info)};
+    dispatch.bindings = {{0, 3, input, {}, vk::DescriptorType::eTensorARM},
+                         {0, 7, output, {}, vk::DescriptorType::eTensorARM}};
+    builder->addDispatchVgf(std::move(dispatch));
+    const auto scenario = builder->build(ScenarioOptions{});
+    const auto inputData = payload();
+    scenario->upload(input, inputData.view());
+    scenario->run();
+
+    const auto outputData = scenario->download(output);
+    EXPECT_EQ(outputData.data, inputData.data);
+    EXPECT_EQ(outputData.scales, inputData.scales);
+}
+
+constexpr size_t mxfpBlockSize = 32;
+constexpr size_t mxfpElementCount = 2 * mxfpBlockSize;
+const std::vector<int64_t> boundInputShape{1, 1, 1, mxfpElementCount};
+const std::vector<int64_t> boundResultShape{1, 1, 1, 1};
+
+std::vector<uint32_t> assembleBoundMxfpShader(const char *filename) {
+    const auto path = std::filesystem::path(SCENARIO_RUNNER_TEST_SPVASM_DIR) / "test_mxfp_bound_conversion" / filename;
+    std::ifstream file(path);
+    if (!file) {
+        throw std::runtime_error("Cannot open " + path.string());
+    }
+    const std::string assembly{std::istreambuf_iterator<char>(file), {}};
+    spvtools::SpirvTools tools(SPV_ENV_UNIVERSAL_1_6);
+    std::string diagnostics;
+    tools.SetMessageConsumer([&](spv_message_level_t, const char *, const spv_position_t &, const char *message) {
+        diagnostics += std::string(message) + '\n';
+    });
+    std::vector<uint32_t> spirv;
+    if (!tools.Assemble(assembly, &spirv) || !tools.Validate(spirv)) {
+        throw std::runtime_error("Cannot assemble or validate " + path.string() + ": " + diagnostics);
+    }
+    return spirv;
+}
+
+void writeBoundMxfpVgf(const std::filesystem::path &path) {
+    auto encoder = vgf::CreateEncoder(VK_HEADER_VERSION);
+    const auto tensor = vgf::ToDescriptorType(VK_DESCRIPTOR_TYPE_TENSOR_ARM);
+    const auto fp32 = vgf::ToFormatType(VK_FORMAT_R32_SFLOAT);
+    const auto fp8 = vgf::ToFormatType(VK_FORMAT_R8_SFLOAT_FPENCODING_FLOAT8E4M3_ARM);
+    const auto input = encoder->AddInputResource(tensor, fp32, boundInputShape, {});
+    const auto encoded = encoder->AddOutputResource(tensor, fp8, boundInputShape, {});
+    const auto result = encoder->AddOutputResource(tensor, fp32, boundResultShape, {});
+    encoder->AddScaledTensorConfig(encoded, {mxfpBlockSize}, vgf::ScaleFormat::E8M0);
+
+    const auto inputBinding = encoder->AddBindingSlot(0, input);
+    const auto resultBinding = encoder->AddBindingSlot(1, result);
+    const auto encodedBinding = encoder->AddBindingSlot(2, encoded);
+    const auto castOutput = encoder->AddBindingSlot(1, encoded);
+    const auto convInput = encoder->AddBindingSlot(0, encoded);
+    const auto castSet = encoder->AddDescriptorSetInfo({inputBinding, castOutput});
+    const auto convSet = encoder->AddDescriptorSetInfo({convInput, resultBinding});
+    encoder->AddModelSequenceInputsOutputs({inputBinding}, {"input"}, {resultBinding, encodedBinding},
+                                           {"result", "encoded"});
+
+    const auto weights = encoder->AddConstantResource(fp32, boundInputShape, {});
+    const auto bias = encoder->AddConstantResource(fp32, {1}, {});
+    std::vector<float> weightValues(mxfpElementCount, 1.0F);
+    std::fill(weightValues.begin() + mxfpBlockSize, weightValues.end(), 2.0F);
+    const float biasValue = 3.0F;
+    const auto weightData = encoder->AddConstant(weights, weightValues.data(), weightValues.size() * sizeof(float));
+    const auto biasData = encoder->AddConstant(bias, &biasValue, sizeof(biasValue));
+
+    const auto cast =
+        encoder->AddModule(vgf::ModuleType::GRAPH, "cast", "main", assembleBoundMxfpShader("cast.spvasm"));
+    const auto conv =
+        encoder->AddModule(vgf::ModuleType::GRAPH, "conv2d", "main", assembleBoundMxfpShader("conv2d.spvasm"));
+    encoder->AddSegmentInfo(cast, "cast", {castSet}, {inputBinding}, {castOutput},
+                            std::vector<vgf::GraphConstantBindingRef>{}, {1, 1, 1});
+    encoder->AddSegmentInfo(conv, "conv2d", {convSet}, {convInput}, {resultBinding},
+                            std::vector<vgf::GraphConstantBindingRef>{{17, weightData}, {3, biasData}}, {1, 1, 1});
+    encoder->Finish();
+    std::ofstream file(path, std::ios::binary);
+    const bool wroteVgf = encoder->WriteTo(file);
+    file.close();
+    if (!wroteVgf || !file) {
+        throw std::runtime_error("Cannot write " + path.string());
+    }
+}
+
+void expectNumpyBytes(const std::filesystem::path &path, const std::vector<int64_t> &shape,
+                      const std::vector<uint8_t> &expected) {
+    SCOPED_TRACE(path.string());
+    const auto mapping = mapFile(path);
+    const auto data = numpy::parse(mapping);
+    EXPECT_EQ(data.shape, shape);
+    ASSERT_EQ(data.dtype.itemsize, 1u);
+    EXPECT_EQ(std::vector<uint8_t>(data.ptr, data.ptr + data.size()), expected);
+}
+
+TEST(ScaledTensor, BoundMxfpConversion) {
+    TempFolder folder("sr_mxfp_bound_conversion");
+    writeBoundMxfpVgf(folder.relative("bound.vgf"));
+    std::vector<float> activation(mxfpElementCount, 0.5F);
+    for (size_t i = 0; i < activation.size(); i += 2) {
+        activation[i] = i < mxfpBlockSize ? 1.0F : 2.0F;
+    }
+    numpy::write(folder.relative("input-0.npy").string(), reinterpret_cast<const char *>(activation.data()),
+                 boundInputShape, 'f', sizeof(float));
+
+    const auto scenarioPath = folder.relative("scenario.json");
+    std::ofstream(scenarioPath) << R"(
+        {
+            "commands": [
+                {
+                    "dispatch_vgf": {
+                        "graph_ref": "graph",
+                        "bindings": [
+                            {"id": 0, "set": 0, "resource_ref": "input"},
+                            {"id": 1, "set": 0, "resource_ref": "result"},
+                            {"id": 2, "set": 0, "resource_ref": "encoded"}
+                        ]
+                    }
+                }
+            ],
+            "resources": [
+                {"graph": {"uid": "graph", "src": "bound.vgf"}},
+                {
+                    "tensor": {
+                        "uid": "input",
+                        "dims": [1, 1, 1, 64],
+                        "format": "VK_FORMAT_R32_SFLOAT",
+                        "shader_access": "readonly",
+                        "src": "input-0.npy"
+                    }
+                },
+                {
+                    "tensor": {
+                        "uid": "result",
+                        "dims": [1, 1, 1, 1],
+                        "format": "VK_FORMAT_R32_SFLOAT",
+                        "shader_access": "writeonly",
+                        "dst": "result.npy"
+                    }
+                },
+                {
+                    "tensor": {
+                        "uid": "encoded",
+                        "dims": [1, 1, 1, 64],
+                        "format": "VK_FORMAT_R8_SFLOAT_FPENCODING_FLOAT8E4M3_ARM",
+                        "shader_access": "readwrite",
+                        "dst": "values.npy",
+                        "block_scaling": {
+                            "block_shape": [32],
+                            "format": "E8M0",
+                            "dst": "scales.npy"
+                        }
+                    }
+                }
+            ]
+        }
+    )";
+    const auto scenario = ScenarioJsonFactory::make(scenarioPath, {}, folder.path());
+    scenario->run();
+
+    // Exact outputs from the TOSA 1.1 reference model for this input.
+    std::vector<uint8_t> expectedValues(mxfpElementCount, 120);
+    for (size_t i = 1; i < expectedValues.size(); i += 2) {
+        expectedValues[i] = i < mxfpBlockSize ? 112 : 104;
+    }
+    expectNumpyBytes(folder.relative("values.npy"), boundInputShape, expectedValues);
+    expectNumpyBytes(folder.relative("scales.npy"), {1, 1, 1, 2}, {119, 120});
+    const auto mapping = mapFile(folder.relative("result.npy"));
+    const auto result = numpy::parse(mapping);
+    EXPECT_EQ(result.shape, boundResultShape);
+    ASSERT_EQ(result.dtype.kind, 'f');
+    ASSERT_EQ(result.dtype.itemsize, sizeof(float));
+    ASSERT_EQ(result.size(), sizeof(float));
+    float value;
+    std::memcpy(&value, result.ptr, sizeof(value));
+    EXPECT_EQ(value, 107.0F);
 }
 
 TEST(ScaledTensor, VgfRejectsAliasesAndUnsupportedBlocks) {
