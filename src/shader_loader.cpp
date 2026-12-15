@@ -9,6 +9,7 @@
 #ifdef SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT
 #    include "hlsl_compiler.hpp"
 #endif
+#include "logging.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -49,9 +50,7 @@ std::shared_ptr<const std::vector<uint32_t>> readShaderCode(const std::string &s
         std::string content((std::istreambuf_iterator<char>(shaderFile)), (std::istreambuf_iterator<char>()));
         auto spirv =
             GlslCompiler::get().compile(content, shaderInfo.stage, shaderInfo.buildOpts, shaderInfo.includeDirs);
-        if (!spirv.first.empty()) {
-            throwShaderCompilationError(shaderInfo.debugName, spirv.first);
-        }
+        checkShaderCompilation(shaderInfo.debugName, spirv);
         return std::make_shared<const std::vector<uint32_t>>(std::move(spirv.second));
     }
     case ShaderType::HLSL: {
@@ -64,9 +63,7 @@ std::shared_ptr<const std::vector<uint32_t>> readShaderCode(const std::string &s
         std::string content((std::istreambuf_iterator<char>(shaderFile)), (std::istreambuf_iterator<char>()));
         auto spirv = HlslCompiler::get().compile(content, shaderInfo.entry, shaderInfo.debugName, shaderInfo.buildOpts,
                                                  shaderInfo.includeDirs);
-        if (!spirv.first.empty()) {
-            throwShaderCompilationError(shaderInfo.debugName, spirv.first);
-        }
+        checkShaderCompilation(shaderInfo.debugName, spirv);
         return std::make_shared<const std::vector<uint32_t>>(std::move(spirv.second));
 #else
         throw std::runtime_error("HLSL shaders are not supported on this platform.");
@@ -77,8 +74,15 @@ std::shared_ptr<const std::vector<uint32_t>> readShaderCode(const std::string &s
     }
 }
 
-void throwShaderCompilationError(const std::string &shaderName, const std::string &compilerLog) {
-    throw std::runtime_error("Compilation error for shader " + shaderName + ": " + compilerLog);
+void checkShaderCompilation(const std::string &shaderName,
+                            const std::pair<std::string, std::vector<uint32_t>> &result) {
+    const auto &[log, spirv] = result;
+    if (spirv.empty()) {
+        throw std::runtime_error("Compilation error for shader " + shaderName + ": " + log);
+    }
+    if (!log.empty()) {
+        logging::warning("Compiler diagnostics for shader " + shaderName + ": " + log);
+    }
 }
 
 } // namespace mlsdk::scenariorunner

@@ -2,6 +2,14 @@
 
 ---
 
+## Unreleased
+
+### Features
+
+- Supply SR source compilation through a workload-library session callback,
+  preserving a caller-supplied callback and reporting compiler diagnostics on failure.
+  Successful HLSL compilation retains its output when DXC reports warnings.
+
 ## Version 0.12.0 – *Experimental MXFP, Data-Graph Binaries & Tiling*
 
 ### API Changes

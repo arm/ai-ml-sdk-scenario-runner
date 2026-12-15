@@ -78,9 +78,7 @@ std::shared_ptr<const std::vector<uint32_t>> compileEmbeddedShader(const VgfView
     } else {
         throw std::runtime_error("No shader module present and no shader substitution defined: " + shader.debugName);
     }
-    if (!compiled.first.empty()) {
-        throwShaderCompilationError(shader.debugName, compiled.first);
-    }
+    checkShaderCompilation(shader.debugName, compiled);
     return std::make_shared<const std::vector<uint32_t>>(std::move(compiled.second));
 }
 } // namespace

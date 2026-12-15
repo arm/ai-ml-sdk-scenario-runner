@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "hlsl_compiler.hpp"
+#include "shader_definitions.hpp"
 
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 
@@ -30,85 +32,103 @@ HRESULT SetupRegistryPassForPIX();
 
 namespace mlsdk::scenariorunner {
 namespace {
-std::wstring stringToWstring(const std::string &inputString) {
-// DXC api requires some args to be in std::wstring rather than std::string, this function converts
-// std::string to std::wstring across all platforms
-#if defined(_WIN32)
-    // Windows: UTF-8 -> UTF-16
-    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, inputString.data(),
-                                  static_cast<int>(inputString.size()), nullptr, 0);
-    if (len < 0)
+#if !defined(_WIN32)
+bool isUtf8ContinuationByte(unsigned char c) noexcept { return (c & 0xC0U) == 0x80U; }
+
+int utf8ContinuationPayload(const std::string &inputString, std::size_t index) {
+    if (index >= inputString.size() || !isUtf8ContinuationByte(static_cast<unsigned char>(inputString[index]))) {
         throw std::runtime_error("Invalid UTF-8");
+    }
+    return static_cast<unsigned char>(inputString[index]) & 0x3F;
+}
+#endif
 
-    std::wstring wide(len, 0);
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, inputString.data(), static_cast<int>(inputString.size()),
-                        wide.data(), len);
+std::wstring stringToWstring(const std::string &inputString) {
+    if (inputString.empty()) {
+        return {};
+    }
+
+#if defined(_WIN32)
+    if (inputString.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)())) {
+        throw std::runtime_error("String is too large to convert to UTF-16");
+    }
+
+    const int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, inputString.data(),
+                                        static_cast<int>(inputString.size()), nullptr, 0);
+    if (len == 0) {
+        throw std::runtime_error("Invalid UTF-8");
+    }
+
+    std::wstring wide(static_cast<std::size_t>(len), 0);
+    const int converted = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, inputString.data(),
+                                              static_cast<int>(inputString.size()), wide.data(), len);
+    if (converted != len) {
+        throw std::runtime_error("Invalid UTF-8");
+    }
     return wide;
-
 #else
-    // POSIX: wchar_t is UTF-32
     std::wstring wide;
     wide.reserve(inputString.size());
 
-    for (size_t i = 0; i < inputString.size();) {
-        int cp = 0;
-        auto c = static_cast<unsigned char>(inputString[i]);
+    for (std::size_t i = 0; i < inputString.size();) {
+        int codePoint = 0;
+        const auto c = static_cast<unsigned char>(inputString[i]);
 
         if (c < 0x80) {
-            cp = c;
+            codePoint = c;
             i += 1;
-        } else if ((c >> 5) == 0x6) {
-            cp = ((c & 0x1F) << 6) | (inputString[i + 1] & 0x3F);
+        } else if ((c & 0xE0U) == 0xC0U) {
+            if (c < 0xC2U) {
+                throw std::runtime_error("Invalid UTF-8");
+            }
+            codePoint = ((c & 0x1F) << 6) | utf8ContinuationPayload(inputString, i + 1);
             i += 2;
-        } else if ((c >> 4) == 0xE) {
-            cp = ((c & 0x0F) << 12) | ((inputString[i + 1] & 0x3F) << 6) | (inputString[i + 2] & 0x3F);
+        } else if ((c & 0xF0U) == 0xE0U) {
+            const auto second = utf8ContinuationPayload(inputString, i + 1);
+            if ((c == 0xE0U && second < 0x20) || (c == 0xEDU && second >= 0x20)) {
+                throw std::runtime_error("Invalid UTF-8");
+            }
+            codePoint = ((c & 0x0F) << 12) | (second << 6) | utf8ContinuationPayload(inputString, i + 2);
             i += 3;
-        } else if ((c >> 3) == 0x1E) {
-            cp = ((c & 0x07) << 18) | ((inputString[i + 1] & 0x3F) << 12) | ((inputString[i + 2] & 0x3F) << 6) |
-                 (inputString[i + 3] & 0x3F);
+        } else if ((c & 0xF8U) == 0xF0U) {
+            if (c > 0xF4U) {
+                throw std::runtime_error("Invalid UTF-8");
+            }
+            const auto second = utf8ContinuationPayload(inputString, i + 1);
+            if ((c == 0xF0U && second < 0x10) || (c == 0xF4U && second >= 0x10)) {
+                throw std::runtime_error("Invalid UTF-8");
+            }
+            codePoint = ((c & 0x07) << 18) | (second << 12) | (utf8ContinuationPayload(inputString, i + 2) << 6) |
+                        utf8ContinuationPayload(inputString, i + 3);
             i += 4;
         } else {
             throw std::runtime_error("Invalid UTF-8");
         }
 
-        wide.push_back(static_cast<wchar_t>(cp));
+        wide.push_back(static_cast<wchar_t>(codePoint));
     }
 
     return wide;
 #endif
 }
 
-std::vector<DxcDefine> parsePreprocessorOptions(const std::string &options, std::vector<std::wstring> &storage) {
-    std::vector<DxcDefine> defineStrings;
-    const std::string delimiter = " ";
-    size_t start = 0;
-    while (start < options.size()) {
-        size_t end = options.find(delimiter, start);
-        if (end == std::string::npos) {
-            end = options.size();
+std::vector<DxcDefine> makeDxcDefines(const std::vector<std::string> &definitions, std::vector<std::wstring> &storage) {
+    // DXC borrows these pointers through both compiler passes. Allocate both slots before taking any pointers.
+    storage.resize(2 * definitions.size());
+    std::vector<DxcDefine> defines(definitions.size());
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+        const auto &definition = definitions[i];
+        const auto equal = definition.find('=');
+        auto &name = storage[2 * i];
+        name = stringToWstring(definition.substr(0, equal));
+        defines[i].Name = name.c_str();
+        if (equal != std::string::npos) {
+            auto &value = storage[(2 * i) + 1];
+            value = stringToWstring(definition.substr(equal + 1));
+            defines[i].Value = value.c_str();
         }
-        std::string op = options.substr(start + 2, end - (start + 2)); // +2 skips the -D
-        // split the name and the value and create a DxcDefine object
-        const size_t equal = op.find_first_of('=');
-        DxcDefine defineStruct{};
-        // name and value have to also be stored in a separate vector to avoid dangling pointers
-        if (equal == std::string::npos) {
-            storage.emplace_back(stringToWstring(op));
-            const std::wstring &name = storage.back();
-            defineStruct.Name = name.c_str();
-            defineStruct.Value = nullptr;
-        } else {
-            const size_t nameIdx = storage.size();
-            storage.emplace_back(stringToWstring(op.substr(0, equal)));
-            const size_t valueIdx = storage.size();
-            storage.emplace_back(stringToWstring(op.substr(equal + 1, op.size())));
-            defineStruct.Name = storage[nameIdx].c_str();
-            defineStruct.Value = storage[valueIdx].c_str();
-        }
-        defineStrings.push_back(defineStruct);
-        start = end + 1;
     }
-    return defineStrings;
+    return defines;
 }
 
 } // namespace
@@ -196,7 +216,7 @@ std::pair<std::string, std::vector<uint32_t>> HlslCompiler::compile(const std::s
     buffer.Size = source.size();
     buffer.Encoding = DXC_CP_UTF8;
 
-    // Default include handler; shaderDirs are appended to extraArgs below
+    // Default include handler
     CComPtr<IDxcIncludeHandler> includeHandler;
     utils->CreateDefaultIncludeHandler(&includeHandler);
 
@@ -204,28 +224,38 @@ std::pair<std::string, std::vector<uint32_t>> HlslCompiler::compile(const std::s
     std::wstring name = stringToWstring(debugName);
     std::wstring entryPoint = stringToWstring(entry);
 
-    std::vector<const wchar_t *> extraArgs;
-    std::vector<std::wstring> intermediateArgs;
-    extraArgs.emplace_back(L"-spirv");
-    extraArgs.emplace_back(L"-P");                  // enable preprocessing
-    extraArgs.emplace_back(L"-enable-16bit-types"); // enable int16_t
+    // Keep directory strings stable while DXC uses their pointers in both passes.
+    std::vector<std::wstring> includeDirs;
+    includeDirs.reserve(shaderDirs.size());
+    std::vector<const wchar_t *> compileArgs{L"-spirv", L"-enable-16bit-types"};
     for (const auto &dir : shaderDirs) {
-        intermediateArgs.emplace_back(stringToWstring(dir)); // necessary to avoid dangling pointers
-        extraArgs.emplace_back(intermediateArgs.back().c_str());
+        includeDirs.emplace_back(stringToWstring(dir));
+        compileArgs.emplace_back(L"-I");
+        compileArgs.emplace_back(includeDirs.back().c_str());
     }
 
+    auto preprocessArgs = compileArgs;
+    preprocessArgs.emplace_back(L"-P");
+
+    std::vector<std::string> definitions;
+    if (auto error = parseShaderDefinitions(preprocessorOptions, definitions); !error.empty()) {
+        return {error, {}};
+    }
     std::vector<std::wstring> defineIntermediate;
-    std::vector<DxcDefine> defineStrings = parsePreprocessorOptions(preprocessorOptions, defineIntermediate);
+    std::vector<DxcDefine> defineStrings = makeDxcDefines(definitions, defineIntermediate);
 
     CComPtr<IDxcCompilerArgs> args;
     utils->BuildArguments(name.c_str(), entryPoint.c_str(),
                           L"cs_6_2", // shader type and version
-                          extraArgs.data(), static_cast<uint32_t>(extraArgs.size()), defineStrings.data(),
+                          preprocessArgs.data(), static_cast<uint32_t>(preprocessArgs.size()), defineStrings.data(),
                           static_cast<uint32_t>(defineStrings.size()), &args);
 
     // Preprocess
     CComPtr<IDxcResult> result;
-    compiler->Compile(&buffer, args->GetArguments(), args->GetCount(), includeHandler, IID_PPV_ARGS(&result));
+    hr = compiler->Compile(&buffer, args->GetArguments(), args->GetCount(), includeHandler, IID_PPV_ARGS(&result));
+    if (FAILED(hr) || !result) {
+        return {"Failed to preprocess HLSL source", {}};
+    }
 
     std::string log;
     CComPtr<IDxcBlobUtf8> blob;
@@ -238,17 +268,14 @@ std::pair<std::string, std::vector<uint32_t>> HlslCompiler::compile(const std::s
             result->GetOutput(DXC_OUT_PDB, IID_PPV_ARGS(&debugInfo), nullptr);
             log.append(debugInfo->GetStringPointer(), debugInfo->GetStringLength());
         }
+    }
+    auto status = E_FAIL;
+    if (FAILED(result->GetStatus(&status)) || FAILED(status)) {
         return {log, {}};
     }
 
     // Compile
-    std::vector<const wchar_t *> compileArgs;
-    compileArgs.emplace_back(L"-spirv");
-    compileArgs.emplace_back(L"-enable-16bit-types");
     compileArgs.emplace_back(L"-Wno-conversion");
-    for (const auto &dir : intermediateArgs) {
-        compileArgs.emplace_back(dir.c_str());
-    }
 
     CComPtr<IDxcCompilerArgs> args1;
     utils->BuildArguments(name.c_str(), entryPoint.c_str(), L"cs_6_2", compileArgs.data(),
@@ -256,22 +283,35 @@ std::pair<std::string, std::vector<uint32_t>> HlslCompiler::compile(const std::s
                           static_cast<uint32_t>(defineStrings.size()), &args1);
 
     CComPtr<IDxcResult> compileResult;
-    compiler->Compile(&buffer, args1->GetArguments(), args1->GetCount(), includeHandler, IID_PPV_ARGS(&compileResult));
+    hr = compiler->Compile(&buffer, args1->GetArguments(), args1->GetCount(), includeHandler,
+                           IID_PPV_ARGS(&compileResult));
+    if (FAILED(hr) || !compileResult) {
+        return {log + "Failed to compile HLSL source", {}};
+    }
     CComPtr<IDxcBlobUtf8> compileBlob;
     compileResult->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&compileBlob), nullptr);
     if (compileBlob && compileBlob->GetStringLength() > 0) {
-        log.append(compileBlob->GetStringPointer(), compileBlob->GetStringLength());
+        // DXC can emit the same diagnostics during preprocessing and compilation.
+        if (log.compare(0, log.size(), compileBlob->GetStringPointer(), compileBlob->GetStringLength()) != 0) {
+            log.append(compileBlob->GetStringPointer(), compileBlob->GetStringLength());
+        }
         if (compileResult->HasOutput(DXC_OUT_PDB)) {
             CComPtr<IDxcBlobUtf8> debugInfo;
             compileResult->GetOutput(DXC_OUT_PDB, IID_PPV_ARGS(&debugInfo), nullptr);
             log.append(debugInfo->GetStringPointer(), debugInfo->GetStringLength());
         }
+    }
+    status = E_FAIL;
+    if (FAILED(compileResult->GetStatus(&status)) || FAILED(status)) {
         return {log, {}};
     }
 
     // Get SPIR-V blob
     CComPtr<IDxcBlob> obj;
-    compileResult->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&obj), nullptr);
+    hr = compileResult->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&obj), nullptr);
+    if (FAILED(hr) || !obj) {
+        return {log + "Failed to retrieve compiled HLSL object", {}};
+    }
     const void *data = obj->GetBufferPointer();
     size_t size = obj->GetBufferSize();
     if (size % sizeof(uint32_t) != 0) {

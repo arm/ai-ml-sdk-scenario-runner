@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "glsl_compiler.hpp"
+#include "shader_definitions.hpp"
 
 #include <SPIRV/GlslangToSpv.h>
 #include <StandAlone/DirStackFileIncluder.h>
@@ -14,31 +15,6 @@
 extern const TBuiltInResource *GetDefaultResources();
 
 namespace mlsdk::scenariorunner {
-namespace {
-std::string parsePreprocessorOptions(const std::string &options) {
-    std::string preamble;
-    const std::string delimiter = " ";
-    size_t start = 0;
-    while (start < options.size()) {
-        preamble.append("#define ");
-        size_t end = options.find(delimiter, start);
-        if (end == std::string::npos) {
-            end = options.size();
-        }
-        std::string op = options.substr(start + 2, end - (start + 2)); // +2 skips the -D
-        // Turn the first "=" into a space
-        const size_t equal = op.find_first_of('=');
-        if (equal != std::string::npos) {
-            op[equal] = ' ';
-        }
-        preamble.append(op);
-        start = end + 1;
-        preamble.append("\n");
-    }
-    return preamble;
-}
-} // namespace
-
 GlslCompiler::GlslCompiler() { glslang::InitializeProcess(); }
 
 GlslCompiler::~GlslCompiler() { glslang::FinalizeProcess(); }
@@ -50,7 +26,8 @@ GlslCompiler &GlslCompiler::get() {
 
 std::pair<std::string, std::vector<uint32_t>> GlslCompiler::compile(const std::string &source, ShaderStage stage,
                                                                     const std::string &preprocessorOptions,
-                                                                    const std::vector<std::string> &shaderDirs) {
+                                                                    const std::vector<std::string> &shaderDirs,
+                                                                    const std::string &entryPoint) {
     std::string log;
     EShLanguage language = EShLanguage::EShLangCompute;
     switch (stage) {
@@ -82,7 +59,18 @@ std::pair<std::string, std::vector<uint32_t>> GlslCompiler::compile(const std::s
         includer.pushExternalDirectory(dir);
     };
 
-    const std::string userPreamble = parsePreprocessorOptions(preprocessorOptions);
+    std::vector<std::string> definitions;
+    if (auto error = parseShaderDefinitions(preprocessorOptions, definitions); !error.empty()) {
+        return {error, {}};
+    }
+    std::string userPreamble;
+    for (auto &definition : definitions) {
+        const auto equal = definition.find('=');
+        if (equal != std::string::npos) {
+            definition[equal] = ' ';
+        }
+        userPreamble += "#define " + definition + "\n";
+    }
     shader.setPreamble(userPreamble.c_str());
 
     if (!shader.preprocess(GetDefaultResources(), 460, ENoProfile, false, false, messages, &msg, includer)) {
@@ -90,6 +78,9 @@ std::pair<std::string, std::vector<uint32_t>> GlslCompiler::compile(const std::s
         return {log, {}};
     }
 
+    // Preprocessing resets the entry point. Export GLSL main under the requested name.
+    shader.setSourceEntryPoint("main");
+    shader.setEntryPoint(entryPoint.c_str());
     if (!shader.parse(GetDefaultResources(), 460, false, messages, includer)) {
         log += std::string(shader.getInfoLog()) + "\n";
         log += std::string(shader.getInfoDebugLog()) + "\n";
@@ -122,7 +113,8 @@ std::pair<std::string, std::vector<uint32_t>> GlslCompiler::compile(const std::s
 
     const std::string spvLoggerMessages = spvLogger.getAllMessages();
     if (!spvLoggerMessages.empty()) {
-        log += spvLoggerMessages;
+        // The build log combines errors and unsupported features with warnings.
+        return {spvLoggerMessages, {}};
     }
 
     return {log, spv};

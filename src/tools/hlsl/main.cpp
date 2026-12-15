@@ -41,9 +41,12 @@ int main(int argc, const char **argv) {
         }
 
         auto spirv = HlslCompiler::get().compile(hlsl, entry, name, opts, includes);
-        if (!spirv.first.empty()) {
-            std::cerr << "Failed to compiled HLSL input to SPIR-V:\n" << spirv.first << std::endl;
+        if (spirv.second.empty()) {
+            std::cerr << "Failed to compile HLSL input to SPIR-V:\n" << spirv.first << std::endl;
             return -1;
+        }
+        if (!spirv.first.empty()) {
+            std::cerr << spirv.first << std::endl;
         }
 
         if (!HlslCompiler::get().save(spirv.second, output)) {

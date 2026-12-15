@@ -4,6 +4,7 @@
  */
 #include "workload_execution.hpp"
 #include "vgf_view.hpp"
+#include "workload_source_compiler.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -23,7 +24,7 @@ Runtime &requireRuntime(const std::shared_ptr<Runtime> &owner) {
 Execution::Execution(std::shared_ptr<Runtime> runtime, const WorkloadFactory &createWorkload,
                      workloadlib::SessionOptions options)
     : _runtime(std::move(runtime)), _workload(createWorkload()),
-      _session(requireRuntime(_runtime).context(), _workload, options) {}
+      _session(requireRuntime(_runtime).context(), _workload, withSourceCompiler(options)) {}
 
 void Execution::prepare(const workloadlib::BindingSet &bindings) {
     if (isPrepared()) {

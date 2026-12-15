@@ -208,3 +208,31 @@ def test_glsl_preprocessor_options(sdk_tools, shader):
         sdk_tools.compile_shader(shader)
 
     sdk_tools.compile_shader(shader, compile_opts="-DTEST_OPTION")
+
+
+def test_hlsl_warnings_allow_compilation_and_loading(sdk_tools, tmp_path):
+    if sdk_tools.hlsl_compiler.path is None:
+        pytest.skip("HLSL compiler not provided; skipping HLSL-dependent tests.")
+
+    source = tmp_path / "warning.hlsl"
+    source.write_text(
+        "#warning shader warning\n[numthreads(1,1,1)] void main() {}",
+        encoding="utf-8",
+    )
+    output = tmp_path / "warning.spv"
+    sdk_tools.hlsl_compiler.run("--input", source, "--output", output)
+    assert output.stat().st_size > 0
+
+    scenario = tmp_path / "warning.json"
+    shader = {"uid": "test", "src": source.name, "type": "HLSL"}
+    dispatch = {"shader_ref": "test", "rangeND": [1], "bindings": []}
+    scenario.write_text(
+        json.dumps(
+            {
+                "resources": [{"shader": shader}],
+                "commands": [{"dispatch_compute": dispatch}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    sdk_tools.scenario_runner.run("--scenario", scenario, "--dry-run")

@@ -8,14 +8,12 @@
 #include "scenario_runner/types.hpp"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace mlsdk::scenariorunner {
 
-/** Throw an error that identifies the shader and preserves its compiler diagnostics.
- *
- * @param[in] shaderName Name of the shader that failed to compile.
- * @param[in] compilerLog Diagnostics returned by the shader compiler.
- */
-[[noreturn]] void throwShaderCompilationError(const std::string &shaderName, const std::string &compilerLog);
+// An empty module indicates failure. Successful compilation may still produce warnings.
+void checkShaderCompilation(const std::string &shaderName, const std::pair<std::string, std::vector<uint32_t>> &result);
 
 } // namespace mlsdk::scenariorunner

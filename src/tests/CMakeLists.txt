@@ -40,6 +40,7 @@ add_executable(ScenarioRunnerTests
   workload_compute_tests.cpp
   workload_data_graph_tests.cpp
   workload_execution_tests.cpp
+  workload_source_compiler_tests.cpp
 )
 target_link_libraries(ScenarioRunnerTests PRIVATE
   GTest::gtest_main
