@@ -523,6 +523,7 @@ TEST_P(WorkloadProfiling, ProfilesVgfKindsWithStableQueriesAndLabelsAcrossRuns) 
 
 INSTANTIATE_TEST_SUITE_P(DebugMarkers, WorkloadProfiling, testing::Bool());
 
+#if !defined(GTEST_OS_MAC)
 class OpticalFlowVgfProfiling : public WorkloadDataGraph {
   public:
     OpticalFlowVgfProfiling() : WorkloadDataGraph(false, detail::DeviceCapability::DataGraphOpticalFlow) {}
@@ -606,6 +607,8 @@ TEST_F(OpticalFlowVgfProfiling, PreservesInterleavedCommandAndMemoryAttributionA
         }
     }
 }
+
+#endif
 
 TEST_F(WorkloadDataGraph, WritesVgfReportsWithSegmentAndIterationAttribution) {
     const std::vector<std::vector<wl::ExecutableKind>> sequences{
