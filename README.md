@@ -333,7 +333,7 @@ builds such as `cp314t` are not currently supported. Use a standard CPython
 environment, or use the native release archive if you only need the CLI.
 On an unsupported interpreter, pip may select an older compatible release.
 Specify the required version, for example
-`python -m pip install ai-ml-sdk-scenario-runner==0.11.0`, to prevent this fallback.
+`python -m pip install ai-ml-sdk-scenario-runner==0.12.0`, to prevent this fallback.
 
 ## Python bindings
 
