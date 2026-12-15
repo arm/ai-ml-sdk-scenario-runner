@@ -1,0 +1,15 @@
+sequenceDiagram
+  participant caller as Caller
+  participant scenario as Scenario
+  loop Later caller-driven reuse<br/>after successful calls
+    opt Replace inputs
+      caller->>scenario: upload(id, data)
+    end
+    caller->>scenario: run()
+    scenario->>scenario: record / submit<br/>wait<br/>save results
+    scenario-->>caller: return
+    opt Retrieve outputs
+      caller->>scenario: download(id)
+      scenario-->>caller: owning data
+    end
+  end

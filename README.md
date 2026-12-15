@@ -239,7 +239,7 @@ python3 $SDK_PATH/sw/scenario-runner/scripts/build.py --help
 
 Documentation can be built without configuring or compiling the native project.
 Install CMake 3.31 or later, Ninja, Doxygen 1.9.1 or newer, and the locked Python
-tooling dependencies, plus PlantUML, a compatible Java runtime and Graphviz.
+tooling dependencies. Documentation builds use the committed SVG diagrams.
 Then run these commands from the repository root:
 
 ```bash
@@ -315,7 +315,7 @@ The ML SDK Scenario Runner is available on PyPI as the [ai-ml-sdk-scenario-runne
 Install the published package:
 
 ```bash
-pip install ai-ml-sdk-scenario-runner
+pip install ai-ml-sdk-scenario-runner==0.12.0
 ```
 
 The package installs the `scenario_runner` command:

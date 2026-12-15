@@ -53,10 +53,13 @@ The builder becomes immutable when its build data is taken, before runtime
 construction completes; it cannot be reused even if that construction fails.
 The scenario owns the transferred resource definitions and command sequence.
 
-.. uml:: puml/scenario-construction.puml
+.. figure:: assets/diagrams/scenario-construction.svg
+   :name: sr-construction
    :align: center
-   :caption: The CLI uses the JSON factory; C++ and Python construction use the native builder. A successfully built scenario supports later upload/run/download calls.
-   :alt: JSON factory and native C++ or Python builder paths converge on a ready scenario. A loop allows optional upload, synchronous run and optional owning download between successful calls.
+   :alt: The JSON factory and native C++ or Python builder register resources before commands, consume the definition and initialize context, resources and pipelines before returning a ready Scenario.
+   :width: 640px
+
+   The CLI and factory API share the JSON path; native C++ and Python use the same builder.
 
 Building the scenario establishes its device context, creates runtime resources,
 initializes their data and prepares the command sequence and pipelines. These
@@ -73,11 +76,19 @@ working and output directories. Output resources are saved after a non-dry
 dispatch. See :doc:`json` for the description format and :doc:`api` for factory
 path handling.
 
+.. figure:: assets/diagrams/scenario-reuse.svg
+   :name: sr-reuse
+   :align: center
+   :alt: After successful calls, the caller can optionally upload copied input, run synchronously and optionally download owning output data.
+   :width: 308px
+
+   Caller-driven reuse follows successful construction and successful calls.
+
 Applications can also call typed ``upload()`` and ``download()`` operations on
 the built scenario. Upload copies the supplied data before returning; download
 returns owning data. Retained typed IDs let a programmatic caller transfer data
 without string lookup. File input/output and explicit transfers can coexist.
-The loop above is caller-driven reuse between successful calls, not the repeat
+The reuse loop above is caller-driven reuse between successful calls, not the repeat
 iterations inside one ``run(repeatCount, dryRun)`` call. Resources and pipelines
 remain available, but non-dry iterations record commands again and image entry
 states still matter; see :ref:`scenario-execution`. Frame boundaries can split an
@@ -95,10 +106,13 @@ Internal responsibilities
 concrete runtime objects and allocation grouping. This lets both construction
 paths use the same resource and command setup.
 
-.. uml:: puml/scenario-components.puml
+.. figure:: assets/diagrams/scenario-components.svg
+   :name: sr-components
    :align: center
-   :caption: Scenario-owned state and the command execution boundary.
    :alt: Scenario owns the context, resource managers, and Compute. workload::Execution handles standalone compute, graph modules, experimental graph binaries, optical flow, and eligible VGF dispatches. Pipeline objects handle legacy VGF segments and fragment dispatches.
+   :width: 696px
+
+   Scenario-owned state and Compute's execution boundary.
 
 ``Context`` selects the physical device and creates the Vulkan® environment,
 including the device, queues and enabled features. Command requirements and
@@ -221,12 +235,17 @@ have contributed requirements. It is not the sum of their logical data sizes.
 The first allocation request creates device-local memory and host-visible,
 coherent staging storage; later members bind to the same backing device memory.
 
-.. uml:: puml/scenario-resources.puml
+.. figure:: assets/diagrams/scenario-resources.svg
+   :name: sr-resources
    :align: center
-   :caption: Distinct buffer objects can share allocation storage through a memory group.
-   :alt: Definitions create two runtime buffers whose shared memory manager owns backing and staging allocations; each buffer has its own offset.
+   :alt: ResourceManager describes Buffer A at offset 0 and Buffer B at offset K. Both retain shared references to a memory manager that owns device memory and host-visible staging.
+   :width: 320px
 
-The diagram uses two buffers as a simple example. Their declared offsets can
+   Distinct buffer objects share allocation storage through a retained memory manager.
+
+The diagram uses two buffers as a simple example. The allocation extent is
+``max(offset + requirement size)`` over the members, using Vulkan® memory
+requirements rather than logical data sizes. Their declared offsets can
 select overlapping or disjoint regions. ``Buffer::setup()`` checks offset
 alignment against the buffer's Vulkan® memory requirements. Images bind at their
 declared memory offset; tensors bind at their declared offset plus the image
@@ -433,11 +452,16 @@ A VGF dispatch contains ordered graph or compute segments. Each segment refers
 to a module, which supplies its kind, entry point and code; the segment supplies
 descriptor mapping and dispatch data. A module can be used by several segments.
 The selected executor preserves segment order.
+The following flow describes preparation and registration, without queue submission.
 
-.. uml:: puml/scenario-vgf-dispatch.puml
+.. figure:: assets/diagrams/scenario-vgf-dispatch.svg
+   :name: sr-vgf-dispatch
    :align: center
-   :caption: VGF executor selection precedes resource setup; both paths preserve segment order.
-   :alt: Eligible VGF dispatches import one workload, configure executables and bind external resources. Retained legacy cases expand resources and register individual segment dispatches.
+   :alt: Eligible VGF dispatches import one workload, configure executables and bind external resources. Retained legacy cases expand resources and set up runtime wrappers, resolve and validate all segment bindings before allocating backing, then use pre-resolved bindings to prepare and register individual segment dispatches.
+   :width: 1065.01953125px
+
+   VGF executor selection precedes resource setup; both paths preserve segment order.
+   Graph binaries are experimental.
 
 For imported workloads, ``workload::configureVgfExecutables()`` applies module substitutions,
 specialization data, push ranges and segment barrier settings to executable views.
@@ -583,7 +607,10 @@ Recording, submission and repeated runs
 ---------------------------------------
 
 ``Scenario::run()`` executes one iteration; ``run(repeatCount, dryRun)`` requires
-a positive repeat count and executes iterations sequentially. Each non-dry
+a positive repeat count and executes iterations sequentially. The CLI uses this
+counted call for integer ``--repeat`` values. Timed and continuous CLI repeats
+instead call ``run()`` once per iteration, saving results after every call;
+see :doc:`usage` for timing, interruption, and report retention. Each non-dry
 iteration records the retained CPU command list into fresh Vulkan® command
 buffers. ``Compute`` owns the command pool, queue reference and fence. It resets
 the timestamp query pool, records pipeline/descriptor bindings, push constants,
@@ -591,9 +618,13 @@ dispatches and barriers in command order, submits the final buffer and waits for
 its fence before returning. Frame-boundary commands can introduce additional
 submissions and waits during recording, as described below.
 
-.. uml:: puml/scenario-execution.puml
-   :caption: A built scenario records and waits for each execution iteration.
-   :alt: Application calls run; Scenario resets execution state, Compute records ordered commands, submits to Vulkan® and waits, then Scenario collects profiling and saves final results.
+.. figure:: assets/diagrams/scenario-execution.svg
+   :name: sr-execution
+   :align: center
+   :alt: Each iteration optionally resets previous state and records, submits and waits when non-dry, then collects profiling. Cache, non-dry outputs and dumps, and CPU counters follow the loop before return.
+   :width: 650px
+
+   Each non-dry iteration records and waits; frame boundaries may add submissions during recording.
 
 A compute dispatch records ``dispatch``; graph and optical-flow dispatches record
 ``dispatchDataGraphARM`` using their prepared graph sessions. Fragment dispatches
