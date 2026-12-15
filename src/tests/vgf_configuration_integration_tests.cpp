@@ -320,8 +320,8 @@ class BinaryPipelineMock {
                 if (node->sType == VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_BINARY_CREATE_INFO_ARM) {
                     const auto *binary = reinterpret_cast<const VkDataGraphPipelineBinaryCreateInfoARM *>(node);
                     call.applicationStorage = binary->useApplicationStorage != VK_FALSE;
-                    call.data = binary->pData;
-                    call.size = binary->dataSize;
+                    call.data = binary->pBinaryData;
+                    call.size = binary->binarySize;
                 } else if (node->sType == VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_IDENTIFIER_CREATE_INFO_ARM) {
                     const auto *identifier = reinterpret_cast<const VkDataGraphPipelineIdentifierCreateInfoARM *>(node);
                     const auto *bytes = static_cast<const uint8_t *>(identifier->pIdentifier);
