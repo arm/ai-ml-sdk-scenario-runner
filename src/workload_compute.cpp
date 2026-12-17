@@ -109,11 +109,11 @@ std::shared_ptr<Execution> prepareComputeExecution(std::shared_ptr<Runtime> runt
     if (dispatch.pushData) {
         const auto payload = resources.getRawData(*dispatch.pushData).numpyData();
         if (shader.pushConstantsSize != 0) {
-            bindings.bindPushConstants(workload.executable(0),
-                                       {reinterpret_cast<const std::byte *>(payload.ptr), payload.size()});
+            const workloadlib::ArrayView data{reinterpret_cast<const std::byte *>(payload.ptr), payload.size()};
+            checkBindingStatus(bindings.bindPushConstants(workload.executable(0), data), "bindPushConstants");
         }
     } else if (shader.pushConstantsSize != 0) {
-        bindings.bindPushConstants(workload.executable(0), {});
+        checkBindingStatus(bindings.bindPushConstants(workload.executable(0), {}), "bindPushConstants");
     }
     execution->prepare(bindings);
     return execution;

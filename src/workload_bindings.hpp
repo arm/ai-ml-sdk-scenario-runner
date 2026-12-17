@@ -11,8 +11,11 @@
 #include "mlworkloadlib/binding_set.hpp"
 
 #include <optional>
+#include <string_view>
 
 namespace mlsdk::scenariorunner::workload {
+
+void checkBindingStatus(workloadlib::Status status, std::string_view operation);
 
 workloadlib::ResourceRequirements imageRequirements(const Image &image, const TypedBinding &binding,
                                                     vk::ImageLayout layout, vk::ImageUsageFlags usage = {});

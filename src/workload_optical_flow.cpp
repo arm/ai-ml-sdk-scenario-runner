@@ -130,9 +130,9 @@ std::shared_ptr<Execution> prepareStandaloneOpticalFlow(std::shared_ptr<Runtime>
     for (const auto &binding : images) {
         Bindings::bindImage(bindings, workload.resource(binding.role), data.getImage(binding.image), binding.mip);
     }
-    bindings.setOpticalFlowDispatchInfo(
-        workload.executable(0),
-        {vk::DataGraphOpticalFlowExecuteFlagsARM(dispatch.executionFlags), dispatch.meanFlowL1NormHint});
+    const wl::OpticalFlowDispatchInfo info{vk::DataGraphOpticalFlowExecuteFlagsARM(dispatch.executionFlags),
+                                           dispatch.meanFlowL1NormHint};
+    checkBindingStatus(bindings.setOpticalFlowDispatchInfo(workload.executable(0), info), "setOpticalFlowDispatchInfo");
     execution->prepare(bindings);
     return execution;
 }
