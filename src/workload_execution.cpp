@@ -7,6 +7,7 @@
 #include "workload_source_compiler.hpp"
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace mlsdk::scenariorunner::workload {
@@ -20,6 +21,14 @@ Runtime &requireRuntime(const std::shared_ptr<Runtime> &owner) {
 }
 
 } // namespace
+
+void configureSession(workloadlib::Session &session) {
+    std::string diagnostic;
+    const auto status = session.configure(&diagnostic);
+    if (status != workloadlib::Status::Success) {
+        throw ConfigurationError(status, diagnostic);
+    }
+}
 
 Execution::Execution(std::shared_ptr<Runtime> runtime, const WorkloadFactory &createWorkload,
                      workloadlib::SessionOptions options)

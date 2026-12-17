@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -19,6 +20,16 @@ namespace mlsdk::scenariorunner {
 class VgfView;
 
 namespace workload {
+
+class ConfigurationError : public std::runtime_error {
+  public:
+    ConfigurationError(workloadlib::Status status, const std::string &diagnostic)
+        : std::runtime_error(diagnostic), status(status) {}
+
+    const workloadlib::Status status;
+};
+
+void configureSession(workloadlib::Session &session);
 
 /// Owns one migrated command's workload, session and prepared binding snapshot.
 /// Adapters configure session-specific inputs before configure(), then bind and

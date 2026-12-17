@@ -183,7 +183,7 @@ class WorkloadDataGraph : public testing::Test {
         wl::SessionOptions options;
         options.requireHostVisibleSessionMemory();
         const auto mixed = workload::Execution::fromVgf(runtime, loadVgfView(path.string()), options);
-        mixed->session().configure();
+        EXPECT_EQ(mixed->session().configure(), mlsdk::workloadlib::Status::Success);
         auto bindings = mixed->session().createBindingSet();
         EXPECT_EQ(bindings.bindTensor(mixed->workload().resource(0), {data.getTensor(input).tensor()}),
                   wl::Status::Success);
