@@ -77,6 +77,7 @@ function(srlib_configure_target target_name)
             Vulkan::Headers
             ${CMAKE_DL_LIBS}
         PRIVATE
+            SPIRV-Tools-opt
             stb::stb
     )
     if(SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT)
