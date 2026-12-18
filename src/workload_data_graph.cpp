@@ -153,8 +153,9 @@ void bindDataGraphBinary(wl::Session &session, wl::ExecutableView executable, co
                                                              : wl::DataGraphBinaryStorageMode::ImplementationManaged;
     // Validate the view before using its index and disable the executable cache.
     session.setExecutableOptions(executable, {});
-    session.bindDataGraphBinary({static_cast<const std::byte *>(mapping.data()), mapping.size()}, storageMode,
-                                identifier, executable.index());
+    const wl::ArrayView binary{static_cast<const std::byte *>(mapping.data()), mapping.size()};
+    checkBindingStatus(session.bindDataGraphBinary(binary, storageMode, identifier, executable.index()),
+                       "bindDataGraphBinary");
 }
 
 std::shared_ptr<Execution> prepareStandaloneDataGraph(std::shared_ptr<Runtime> runtime,

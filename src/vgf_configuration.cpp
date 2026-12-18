@@ -130,7 +130,7 @@ void configureVgfExecutables(Execution &execution, const PreparedVgfShaders &sha
             implementation.codeKind = workloadlib::ModuleCodeKind::Spirv;
             implementation.spirv = *shader.src;
             implementation.entryPoint = shader.entry;
-            session.bindModule(executable, std::move(implementation));
+            checkBindingStatus(session.bindModule(executable, std::move(implementation)), "bindModule");
         }
         // The direct compute-segment path uses SR settings, including shader
         // defaults and a zero push range, rather than the imported VGF values.
