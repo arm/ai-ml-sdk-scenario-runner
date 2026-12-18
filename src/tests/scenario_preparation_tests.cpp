@@ -174,6 +174,7 @@ TEST(ScenarioPreparation, EmbeddedHlslRespectsBuildSupport) {
     TempFolder folder("scenario_preparation");
     const auto view = makeVgf(folder, [](vgflib::Encoder &encoder) {
         return encoder.AddModule(vgflib::ModuleType::COMPUTE, "hlsl_shader", "main", vgflib::ShaderType::HLSL, R"(
+            #warning embedded HLSL warning
             struct Push { float16_t value; };
             [[vk::push_constant]] Push pc;
             RWStructuredBuffer<float> outputData : register(u0);

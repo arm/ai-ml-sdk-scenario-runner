@@ -57,9 +57,12 @@ int main(int argc, const char **argv) {
         };
 
         auto spirv = GlslCompiler::get().compile(glsl, toStage(stageStr), opts, includes);
-        if (!spirv.first.empty()) {
-            std::cerr << "Failed to compiled GLSL input to SPIR-V:\n" << spirv.first << std::endl;
+        if (spirv.second.empty()) {
+            std::cerr << "Failed to compile GLSL input to SPIR-V:\n" << spirv.first << std::endl;
             return -1;
+        }
+        if (!spirv.first.empty()) {
+            std::cerr << spirv.first << std::endl;
         }
 
         if (!GlslCompiler::get().save(spirv.second, output)) {

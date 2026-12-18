@@ -54,6 +54,7 @@ set(SCENARIO_RUNNER_LIB_SOURCES
     workload_graph_diagnostics.cpp
     workload_optical_flow.cpp
     workload_runtime.cpp
+    workload_source_compiler.cpp
 )
 if(SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT)
     list(APPEND SCENARIO_RUNNER_LIB_SOURCES hlsl_compiler.cpp)

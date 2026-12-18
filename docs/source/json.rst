@@ -364,7 +364,7 @@ Runtime.
       entry:string(default="main"), // entry point into the shader
       type: enum = (GLSL | SPIR-V | HLSL), // Type of shader source to expect
       stage: enum(default=compute) = (compute | vertex | fragment), // shader stage
-      build_options:string(default=""), // Build options to be used when compiling a GLSL or HLSL shader source
+      build_options:string(default=""), // Preprocessor definitions for GLSL or HLSL
       include_dirs:[string](default=[]), // shader include directories
       push_constants_size:int(default=0), // Size in bytes of the push constants used by the shader. Must be a multiple of 4
       specialization_constants: [class specialization_constant](default=), // n-dimension array
@@ -373,6 +373,11 @@ Runtime.
 If ``stage`` is omitted, the shader is treated as a compute shader. Use
 ``vertex`` and ``fragment`` for shader resources referenced by
 ``dispatch_fragment``.
+
+For GLSL and HLSL, ``build_options`` accepts whitespace-separated preprocessor
+definitions of the form ``-DNAME`` or ``-DNAME=value``. For example, use
+``"-DTILE_SIZE=16 -DUSE_BIAS"``. The ``+D`` prefix is also accepted.
+Other compiler flags are rejected.
 
 Relative paths in ``src`` and ``include_dirs`` are resolved against the parent
 directory of the input scenario JSON file. Absolute paths are used without
