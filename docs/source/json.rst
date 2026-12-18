@@ -130,7 +130,7 @@ The ``image`` resource has the following properties:
       format:string, // string name of the VkFormat enum.
       dims:[int], // n-length array of sized for an n-dimension image
       shader_access:enum = (readonly|writeonly|readwrite|image_read) // type of access required by the shader/graph
-      mips:int(default=1), // Number of mipmaps. Create an Image with memory allocated for this many level of details. Mipmaps levels are automatically generated.
+      mips:int(default=1), // Total number of mip levels, including the base level.
       src:path(default=""), // optional path to the image file to initialize the resource from
       dst:path(default=""), // optional path to the image file to write contents to (post execution of commands)
       color_attachment:bool(default=false), // expose the image as a render target that can be bound as a color attachment
@@ -160,6 +160,10 @@ The Scenario Runner currently supports the following image file types:
   Image export to ``.npy`` is not supported.
 - ``.dds`` input and output require DX10 headers and 2D textures. Cube maps are
   not supported.
+  For ``D32_FLOAT_S8X24_UINT`` input, the Scenario Runner preserves all supplied
+  depth mip levels and discards stencil data. Set ``mips`` to at least the number
+  of supplied levels. Only missing levels are generated, which requires
+  support for linear-filtered blits with the selected format and tiling.
 
 The following image formats are supported and have corresponding DDS equivalents:
 
