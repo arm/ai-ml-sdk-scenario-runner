@@ -28,6 +28,7 @@ add_executable(ScenarioRunnerTests
   resource_manager_tests.cpp
   scenario_tests.cpp
   scaled_tensor_tests.cpp
+  scenario_preparation_tests.cpp
   tensor_tests.cpp
   vgf_binding_map_tests.cpp
   vgf_configuration_integration_tests.cpp
@@ -66,6 +67,7 @@ if(NOT APPLE)
 endif()
 
 if(SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT)
+  target_compile_definitions(ScenarioRunnerTests PRIVATE SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT)
   target_sources(ScenarioRunnerTests PRIVATE hlsl_compiler_tests.cpp)
 endif()
 

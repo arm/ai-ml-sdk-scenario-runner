@@ -13,19 +13,15 @@
 #include "data_manager.hpp"
 #include "device_selection.hpp"
 #include "frame_capturer.hpp"
-#include "glsl_compiler.hpp"
 #include "group_manager.hpp"
 #include "guid.hpp"
-#ifdef SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT
-#    include "hlsl_compiler.hpp"
-#endif
 #include "image_formats.hpp"
 #include "iresource.hpp"
 #include "logging.hpp"
 #include "profiling_json_writer.hpp"
 #include "resource_manager.hpp"
 #include "scenario_build_data.hpp"
-#include "shader_loader.hpp"
+#include "scenario_preparation.hpp"
 #include "utils.hpp"
 #include "vgf_binding_map.hpp"
 #include "vgf_bindings.hpp"
@@ -86,7 +82,7 @@ class ScenarioImpl final : public Scenario {
     void runIteration(int iteration, int repeatCount, bool dryRun);
     void setupComputeDispatch(const DispatchComputeData &dispatchCompute, uint32_t &nQueries);
     void setupLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
-                                const LegacyVgfBindings &bindings);
+                                const LegacyVgfBindings &bindings, const PreparedVgfShaders &shaders);
     void setupDataGraphBinaryDispatch(const DispatchDataGraphBinaryData &dispatchDataGraphBinary, uint32_t &nQueries);
     void setupDataGraphDispatch(const DispatchDataGraphData &dispatchDataGraph, uint32_t &nQueries);
     template <typename Dispatch, typename Prepare>
@@ -97,7 +93,8 @@ class ScenarioImpl final : public Scenario {
     void setupOpticalFlowDispatch(const DispatchOpticalFlowData &dispatchOpticalFlow, uint32_t &nQueries);
     void setupLegacyVgfSegment(uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
                                const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
-                               const ExternalDataGraphBinary *binaryData, uint32_t &nQueries);
+                               const ExternalDataGraphBinary *binaryData, const PreparedVgfShaders &shaders,
+                               uint32_t &nQueries);
     void initializeResourceData();
     void selectVgfExecutionPaths();
     void setupLegacyVgfResources();
@@ -123,8 +120,6 @@ class ScenarioImpl final : public Scenario {
     void registerAliasedLayoutTransitions(const std::vector<TypedBinding> &bindings);
     void transitionTensorAliases(TensorId id) const;
     const ShaderInfo &getShader(ShaderId id) const;
-    const ShaderInfo *findSubstitutionShader(const std::vector<ResolvedShaderSubstitution> &substitutions,
-                                             const std::string &moduleName) const;
 
     struct VgfAliasRequirements {
         bool requiresLinear = false;
@@ -133,6 +128,7 @@ class ScenarioImpl final : public Scenario {
     };
 
     ScenarioOptions _opts;
+    PreparedScenario _prepared;
     Context _ctx;
     ResourceManager _resources;
     std::unordered_map<Guid, TypedResourceId> _resourceIds;
@@ -303,10 +299,11 @@ std::unique_ptr<Scenario> detail::createScenario(const ScenarioOptions &options,
 // ScenarioBuildData is intentionally passed by value because this constructor takes ownership of its contents.
 // cppcheck-suppress passedByValue
 ScenarioImpl::ScenarioImpl(const ScenarioOptions &opts, detail::ScenarioBuildData buildData)
-    : _opts{opts}, _ctx{opts, detail::getDeviceRequirements(buildData, opts)},
+    : _opts{opts}, _prepared{prepareScenario(buildData, opts)}, _ctx{opts, _prepared.requirements},
       _resources{std::move(buildData.resources)}, _resourceIds{std::move(buildData.resourceIds)},
       _initializations{std::move(buildData.initializations)}, _outputs{std::move(buildData.outputs)},
-      _commands{std::move(buildData.commands)}, _compute(_ctx), _groupManager{std::move(buildData.groupManager)} {
+      _commands{std::move(buildData.commands)}, _compute(_ctx), _perfCounters{std::move(_prepared.compilationCounters)},
+      _groupManager{std::move(buildData.groupManager)} {
     if (_opts.enablePipelineCaching) {
         mlsdk::logging::info("Load Pipeline Cache");
         PerfCounterGuard guard(_perfCounters, "Load Pipeline Cache.", "Load Pipeline Cache");
@@ -376,17 +373,6 @@ TensorData ScenarioImpl::download(TensorId id) const {
 }
 
 const ShaderInfo &ScenarioImpl::getShader(ShaderId id) const { return _resources.get(id); }
-
-const ShaderInfo *
-ScenarioImpl::findSubstitutionShader(const std::vector<ResolvedShaderSubstitution> &shaderSubstitutions,
-                                     const std::string &moduleName) const {
-    for (const auto &shaderSub : shaderSubstitutions) {
-        if (shaderSub.target == moduleName) {
-            return &getShader(shaderSub.shader);
-        }
-    }
-    return nullptr;
-}
 
 void ScenarioImpl::run() { run(1, false); }
 
@@ -641,7 +627,8 @@ void ScenarioImpl::importVgfWorkloads() {
 }
 
 void ScenarioImpl::configureVgfWorkloads() {
-    for (const auto &command : _commands) {
+    for (size_t commandIndex = 0; commandIndex < _commands.size(); ++commandIndex) {
+        const auto &command = _commands[commandIndex];
         const auto *dispatch = std::get_if<DispatchVgfData>(&command);
         if (!dispatch || _legacyVgfDispatches.count(dispatch)) {
             continue;
@@ -654,7 +641,7 @@ void ScenarioImpl::configureVgfWorkloads() {
         PerfCounterGuard guard(_perfCounters, "Create VGF Workload: " + dispatch->debugName, "Pipeline Setup");
         adapter.setResourceTilings(execution->session());
         workload::configureVgfAliasLayouts(adapter, execution->session(), _dataManager, _groupManager);
-        workload::configureVgfExecutables(*execution, _resources.get(dispatch->vgf), *dispatch, _resources);
+        workload::configureVgfExecutables(*execution, _prepared.vgfShaders.at(commandIndex));
         // DataManager owns mappings until after Compute and the retained executions.
         workload::bindVgfDataGraphBinaries(*execution, *dispatch, _dataManager);
         try {
@@ -889,7 +876,8 @@ void ScenarioImpl::setupRuntimeCommands(const ResolvedVgfBindings &resolvedBindi
         },
         [&](const DispatchVgfData &data) {
             if (_legacyVgfDispatches.count(&data)) {
-                setupLegacyVgfDispatch(data, nQueries, resolvedBindings.at(commandIndex));
+                setupLegacyVgfDispatch(data, nQueries, resolvedBindings.at(commandIndex),
+                                       _prepared.vgfShaders.at(commandIndex));
             } else {
                 setupVgfDispatch(data, nQueries);
             }
@@ -1074,7 +1062,7 @@ void ScenarioImpl::setupVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t
 }
 
 void ScenarioImpl::setupLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, uint32_t &nQueries,
-                                          const LegacyVgfBindings &bindings) {
+                                          const LegacyVgfBindings &bindings, const PreparedVgfShaders &shaders) {
     const VgfView &vgfView = _dataManager.getVgfView(dispatchVgf.vgf);
 
     for (uint32_t segmentIndex = 0; segmentIndex < vgfView.getNumSegments(); ++segmentIndex) {
@@ -1083,7 +1071,8 @@ void ScenarioImpl::setupLegacyVgfDispatch(const DispatchVgfData &dispatchVgf, ui
         const auto binaryForSegment = dispatchVgf.dataGraphBinaries.find(segmentIndex);
         const auto *binaryData =
             binaryForSegment == dispatchVgf.dataGraphBinaries.end() ? nullptr : &binaryForSegment->second;
-        setupLegacyVgfSegment(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, nQueries);
+        setupLegacyVgfSegment(segmentIndex, bindings[segmentIndex], vgfView, dispatchVgf, binaryData, shaders,
+                              nQueries);
     }
 }
 
@@ -1164,7 +1153,8 @@ void ScenarioImpl::setupOpticalFlowDispatch(const DispatchOpticalFlowData &dispa
 
 void ScenarioImpl::setupLegacyVgfSegment(const uint32_t segmentIndex, const std::vector<TypedBinding> &sequenceBindings,
                                          const VgfView &vgfView, const DispatchVgfData &dispatchVgf,
-                                         const ExternalDataGraphBinary *binaryData, uint32_t &nQueries) {
+                                         const ExternalDataGraphBinary *binaryData, const PreparedVgfShaders &shaders,
+                                         uint32_t &nQueries) {
     registerAliasedLayoutTransitions(sequenceBindings);
     const auto profileName = dispatchVgf.debugName + '/' + vgfView.getSegmentName(segmentIndex);
     const Compute::PipelineCreateArguments args{
@@ -1184,53 +1174,10 @@ void ScenarioImpl::setupLegacyVgfSegment(const uint32_t segmentIndex, const std:
         mlsdk::logging::debug("Graph Pipeline: " + vgfView.getModuleName(segmentIndex) + " created");
     } break;
     case ModuleType::SHADER: {
-        const auto &vgfInfo = _resources.get(dispatchVgf.vgf);
         const auto moduleName = vgfView.getModuleName(segmentIndex);
-        bool hasSPVModule = vgfView.hasSPVModule(segmentIndex);
-        bool hasGLSLModule = vgfView.hasGLSLModule(segmentIndex);
-        bool hasHLSLModule = vgfView.hasHLSLModule(segmentIndex);
-
-        if (const auto *substitution = findSubstitutionShader(dispatchVgf.shaderSubstitutions, moduleName)) {
-            ShaderInfo shaderInfo = *substitution;
-            applyGraphResourceShaderMetadata(shaderInfo, vgfInfo, moduleName);
-            _compute.createPipeline(args, shaderInfo);
-            if (hasSPVModule || hasGLSLModule || hasHLSLModule) {
-                mlsdk::logging::warning("Performing shader substitution despite shader module containing code");
-            }
-        } else {
-            ShaderInfo shaderInfo;
-            shaderInfo.debugName = vgfView.getModuleName(segmentIndex);
-            shaderInfo.entry = vgfView.getModuleEntryPoint(segmentIndex);
-            shaderInfo.shaderType = ShaderType::SPIR_V;
-            shaderInfo.stage = ShaderStage::Compute;
-            applyGraphResourceShaderMetadata(shaderInfo, vgfInfo, moduleName);
-
-            if (hasSPVModule) {
-                auto spv = vgfView.getSPVModuleCode(segmentIndex);
-                _compute.createPipeline(args, shaderInfo, spv.begin(), spv.size());
-            } else if (hasGLSLModule) {
-                const auto spirv =
-                    GlslCompiler::get().compile(vgfView.getGLSLModuleCode(segmentIndex), shaderInfo.stage);
-                if (!spirv.first.empty()) {
-                    throwShaderCompilationError(moduleName, spirv.first);
-                }
-                _compute.createPipeline(args, shaderInfo, spirv.second.data(), spirv.second.size());
-            } else if (hasHLSLModule) {
-#ifdef SCENARIO_RUNNER_ENABLE_HLSL_SUPPORT
-                const auto spirv = HlslCompiler::get().compile(vgfView.getHLSLModuleCode(segmentIndex),
-                                                               shaderInfo.entry, shaderInfo.debugName);
-                if (!spirv.first.empty()) {
-                    throwShaderCompilationError(moduleName, spirv.first);
-                }
-                _compute.createPipeline(args, shaderInfo, spirv.second.data(), spirv.second.size());
-#else
-                throw std::runtime_error("HLSL shaders are not supported on this platform.");
-#endif
-            } else {
-                throw std::runtime_error("No shader code present and no shader substitution defined for module '" +
-                                         moduleName + "'.");
-            }
-        }
+        const auto &prepared = shaders.at(segmentIndex);
+        const auto code = prepared.code();
+        _compute.createPipeline(args, prepared.shader, code.begin(), code.size());
 
         auto dispatchShape = vgfView.getDispatchShape(segmentIndex);
         _compute.registerWriteTimestamp(nQueries++, vk::PipelineStageFlagBits2::eComputeShader);

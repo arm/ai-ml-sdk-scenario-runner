@@ -5,6 +5,7 @@
 #pragma once
 
 #include "mlworkloadlib/workload_types.hpp"
+#include "scenario_preparation.hpp"
 #include "scenario_runner/command_types.hpp"
 
 #include <optional>
@@ -19,20 +20,10 @@ namespace mlsdk::scenariorunner {
 
 class DataManager;
 class GroupManager;
-class ResourceManager;
 class ResourceMemoryManager;
-
-// Shared with the direct executor retained for inferred and deferred-alias VGF dispatches.
-void applyGraphResourceShaderMetadata(ShaderInfo &shader, const VgfInfo &vgf, std::string_view moduleName);
 
 std::optional<RawDataId> getGraphPushData(const std::vector<ResolvedPushConstantMap> &pushConstants,
                                           std::string_view moduleName);
-
-/// Resolve SR's compute settings from module metadata, without importing a
-/// workload. The returned source is set only when a substitution was selected.
-ShaderInfo resolveVgfShaderConfiguration(const VgfInfo &vgf, const DispatchVgfData &dispatch,
-                                         const ResourceManager &resources, std::string_view moduleName,
-                                         std::string_view entryPoint, bool hasEmbeddedCode);
 
 namespace workload {
 
@@ -53,8 +44,7 @@ std::optional<vk::DeviceSize> vgfAliasPeerOffset(workloadlib::ResourceKind kind,
 /// Apply SR's compute-segment settings before configuring the session.
 /// Graph executables retain their imported configuration. Replacements may select
 /// their own entry point; all intermediate resources remain WL-owned.
-void configureVgfExecutables(Execution &execution, const VgfInfo &vgf, const DispatchVgfData &dispatch,
-                             const ResourceManager &resources);
+void configureVgfExecutables(Execution &execution, const PreparedVgfShaders &shaders);
 
 /// Bind selected graph binaries before configure(), disabling the application
 /// pipeline cache only for those executables. Binary mappings are borrowed from
