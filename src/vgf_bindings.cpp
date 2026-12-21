@@ -5,6 +5,7 @@
 #include "vgf_bindings.hpp"
 #include "vgf_binding_map.hpp"
 #include "vgf_view.hpp"
+#include "workload_bindings.hpp"
 
 #include <stdexcept>
 
@@ -85,7 +86,7 @@ void VgfBindings::bind(workloadlib::BindingSet &bindings, const MemoryResolver &
         adapter.bind(bindings, entry.resource, entry.binding, info, vk::ImageLayout::eGeneral);
     }
     for (const auto &[peer, byteOffset] : placements) {
-        bindings.setAliasPeerOffset(peer, byteOffset);
+        checkBindingStatus(bindings.setAliasPeerOffset(peer, byteOffset), "setAliasPeerOffset");
     }
 }
 

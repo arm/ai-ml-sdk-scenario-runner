@@ -13,6 +13,7 @@
 #include "vgf_bindings.hpp"
 #include "vgf_memory_plan.hpp"
 #include "vgf_view.hpp"
+#include "workload_bindings.hpp"
 #include "workload_execution.hpp"
 
 #include "vgf-utils/temp_folder.hpp"
@@ -295,6 +296,31 @@ void main() { value = texelFetch(inputImage, ivec2(0), 0).r; }
         float actual = 0;
         std::memcpy(&actual, result.data.data(), sizeof(actual));
         EXPECT_FLOAT_EQ(actual, value);
+    }
+}
+
+TEST(VgfWorkload, ReportsFailedBufferBindingOperation) {
+    TempFolder folder("vgf_buffer_binding_failure");
+    Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
+    const auto source = makeTwoSegmentVgf(folder);
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
+    execution->session().configure();
+    auto bindings = execution->session().createBindingSet();
+
+    DataManager resources;
+    const BufferId input{0};
+    resources.createBuffer(input, BufferInfo{"input", sizeof(int32_t)});
+    resources.getBufferMut(input).setup(context);
+    const TypedBinding binding{0, 17, input, std::nullopt, vk::DescriptorType::eStorageBuffer};
+    const workload::Bindings adapter(resources);
+
+    // The descriptor matches, but the binding set rejects a view owned by another workload.
+    const auto other = source->createWorkload();
+    try {
+        adapter.bind(bindings, other.resource(0), binding);
+        FAIL() << "Expected a resource from another workload to be rejected";
+    } catch (const std::runtime_error &error) {
+        EXPECT_NE(std::string(error.what()).find("bindBuffer"), std::string::npos) << error.what();
     }
 }
 

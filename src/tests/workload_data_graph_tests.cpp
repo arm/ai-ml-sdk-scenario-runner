@@ -185,8 +185,10 @@ class WorkloadDataGraph : public testing::Test {
         const auto mixed = workload::Execution::fromVgf(runtime, loadVgfView(path.string()), options);
         mixed->session().configure();
         auto bindings = mixed->session().createBindingSet();
-        bindings.bindTensor(mixed->workload().resource(0), {data.getTensor(input).tensor()});
-        bindings.bindTensor(mixed->workload().resource(1), {data.getTensor(output).tensor()});
+        EXPECT_EQ(bindings.bindTensor(mixed->workload().resource(0), {data.getTensor(input).tensor()}),
+                  wl::Status::Success);
+        EXPECT_EQ(bindings.bindTensor(mixed->workload().resource(1), {data.getTensor(output).tensor()}),
+                  wl::Status::Success);
         mixed->prepare(bindings);
         return mixed;
     }

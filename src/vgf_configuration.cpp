@@ -8,6 +8,7 @@
 #include "group_manager.hpp"
 #include "vgf_bindings.hpp"
 #include "vgf_memory_plan.hpp"
+#include "workload_bindings.hpp"
 #include "workload_configuration.hpp"
 #include "workload_data_graph.hpp"
 #include "workload_execution.hpp"
@@ -160,7 +161,7 @@ void bindVgfPushConstants(Execution &execution, workloadlib::BindingSet &binding
                 bytes = {reinterpret_cast<const std::byte *>(payload.ptr), payload.size()};
             }
         }
-        bindings.bindPushConstants(executable, bytes);
+        checkBindingStatus(bindings.bindPushConstants(executable, bytes), "bindPushConstants");
     }
 }
 
