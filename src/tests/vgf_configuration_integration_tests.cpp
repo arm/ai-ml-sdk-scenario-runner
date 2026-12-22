@@ -183,7 +183,7 @@ TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData)
                                         {{0, 17, input, std::nullopt, vk::DescriptorType::eStorageBuffer},
                                          {0, 29, output, std::nullopt, vk::DescriptorType::eStorageBuffer}});
     adapter.setResourceTilings(execution->session());
-    execution->session().configure();
+    ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
     auto bindings = execution->session().createBindingSet();
     adapter.bind(bindings);
     addPushData(data, folder, RawDataId{0}, 1);
@@ -399,7 +399,13 @@ TEST(VgfConfigurationIntegration, RoutesSelectedBinaryAndCachePolicyToGraphExecu
         workload::configureVgfExecutables(*execution, prepareScenario(buildData, {}).vgfShaders.at(0));
         workload::bindVgfDataGraphBinaries(*execution, dispatch, data);
         dispatch.dataGraphBinaries.clear(); // WL copies the identifier; binary bytes remain mapped in data.
-        EXPECT_THROW(execution->session().configure(), vk::SystemError);
+        try {
+            workload::configureSession(execution->session());
+            FAIL() << "Expected binary pipeline creation to fail";
+        } catch (const workload::ConfigurationError &error) {
+            EXPECT_EQ(error.status, mlsdk::workloadlib::Status::VulkanError);
+            EXPECT_STRNE(error.what(), "");
+        }
         ASSERT_EQ(mock.calls.size(), 1u);
         const auto &call = mock.calls.front();
         EXPECT_EQ(call.cache, VK_NULL_HANDLE);

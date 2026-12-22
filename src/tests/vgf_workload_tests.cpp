@@ -162,7 +162,7 @@ TEST(VgfWorkload, RecordsSegmentsInOrderWithProfiling) {
     EXPECT_EQ(adapter.resources()[0].binding.resource, MemoryResourceId(input));
     EXPECT_EQ(adapter.resources()[1].binding.resource, MemoryResourceId(output));
     adapter.setResourceTilings(execution->session());
-    execution->session().configure();
+    ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
     EXPECT_TRUE(adapter.aliasMemoryRequirements(execution->session()).empty());
     auto bindings = execution->session().createBindingSet();
     adapter.bind(bindings);
@@ -271,7 +271,7 @@ void main() { value = texelFetch(inputImage, ivec2(0), 0).r; }
                                         {{0, 0, imageId, std::nullopt, vk::DescriptorType::eCombinedImageSampler},
                                          {0, 1, outputId, std::nullopt, vk::DescriptorType::eStorageBuffer}});
     adapter.setResourceTilings(execution->session());
-    execution->session().configure();
+    ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
     auto bindings = execution->session().createBindingSet();
     adapter.bind(bindings);
     execution->prepare(bindings);
@@ -304,7 +304,7 @@ TEST(VgfWorkload, ReportsFailedBufferBindingOperation) {
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
     const auto source = makeTwoSegmentVgf(folder);
     auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
-    execution->session().configure();
+    ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
     auto bindings = execution->session().createBindingSet();
 
     DataManager resources;
@@ -382,7 +382,7 @@ TEST(VgfWorkload, BindsUnusedInterfaceResourcesAndSkipsUndeclaredResources) {
             EXPECT_EQ(adapter.resources()[2].binding.resource, MemoryResourceId(unused));
         }
         adapter.setResourceTilings(execution->session());
-        execution->session().configure();
+        ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
         const workload::VgfBindings missingInput(*source, execution->workload(), resources, {outputBinding});
         auto incompleteBindings = execution->session().createBindingSet();
         missingInput.bind(incompleteBindings);
@@ -426,7 +426,7 @@ TEST(VgfWorkload, QueriesEveryAliasPeerBeforeAllocatingAndBindsBackingMemory) {
     EXPECT_EQ(adapter.resources()[0].aliasGroup, 17u);
     EXPECT_FALSE(adapter.resources()[1].aliasGroup.has_value());
     adapter.setResourceTilings(execution->session());
-    execution->session().configure();
+    ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
     const auto requirements = adapter.aliasMemoryRequirements(execution->session());
     ASSERT_EQ(requirements.size(), 2u);
     EXPECT_FALSE(backing->isInitalized());
@@ -455,7 +455,7 @@ TEST(VgfWorkload, RecordsAliasPeersAtCallerSelectedOffsets) {
     Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
     const auto source = makeTwoSegmentVgf(folder, false, 17);
     auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), source);
-    execution->session().configure();
+    ASSERT_EQ(execution->session().configure(), mlsdk::workloadlib::Status::Success);
 
     // Choose a nonzero region base compatible with both external and internal buffers.
     const vk::raii::Buffer probe(context.device(), vk::BufferCreateInfo({}, sizeof(int32_t),

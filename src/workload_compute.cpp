@@ -100,7 +100,7 @@ std::shared_ptr<Execution> prepareComputeExecution(std::shared_ptr<Runtime> runt
         const auto resource = workload.resource(index);
         adapter.setResourceTiling(session, resource, binding.resource);
     }
-    session.configure();
+    configureSession(session);
 
     auto bindings = session.createBindingSet();
     for (uint32_t index = 0; index < workload.resourceCount(); ++index) {

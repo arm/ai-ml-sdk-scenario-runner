@@ -160,9 +160,9 @@ template <typename... Functions> struct Overloaded : Functions... {
 
 template <typename... Functions> Overloaded(Functions...) -> Overloaded<Functions...>;
 
-void throwIfWorkloadCacheMiss(const vk::SystemError &error, bool failOnCompileRequired,
+void throwIfWorkloadCacheMiss(const workload::ConfigurationError &error, bool failOnCompileRequired,
                               const std::string &cacheMissMessage) {
-    if (failOnCompileRequired && error.code() == vk::make_error_code(vk::Result::ePipelineCompileRequired)) {
+    if (failOnCompileRequired && error.status == workloadlib::Status::CompilationRequired) {
         throw std::runtime_error(cacheMissMessage);
     }
 }
@@ -645,8 +645,8 @@ void ScenarioImpl::configureVgfWorkloads() {
         // DataManager owns mappings until after Compute and the retained executions.
         workload::bindVgfDataGraphBinaries(*execution, *dispatch, _dataManager);
         try {
-            execution->session().configure();
-        } catch (const vk::SystemError &error) {
+            workload::configureSession(execution->session());
+        } catch (const workload::ConfigurationError &error) {
             throwIfWorkloadCacheMiss(error, options.failOnCompileRequired,
                                      "Pipeline cache miss for VGF workload: " + dispatch->debugName);
             throw;
@@ -1112,7 +1112,7 @@ void ScenarioImpl::setupStandaloneWorkload(const Dispatch &dispatch, const std::
     std::shared_ptr<workload::Execution> execution;
     try {
         execution = prepare(options);
-    } catch (const vk::SystemError &error) {
+    } catch (const workload::ConfigurationError &error) {
         throwIfWorkloadCacheMiss(error, options.failOnCompileRequired,
                                  "Pipeline cache miss for pipeline: " + pipelineName);
         throw;

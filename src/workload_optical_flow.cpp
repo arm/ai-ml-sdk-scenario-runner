@@ -125,7 +125,7 @@ std::shared_ptr<Execution> prepareStandaloneOpticalFlow(std::shared_ptr<Runtime>
         validateImage(image, binding, resource);
         session.setImageTiling(resource, image.tiling());
     }
-    session.configure();
+    configureSession(session);
     auto bindings = session.createBindingSet();
     for (const auto &binding : images) {
         Bindings::bindImage(bindings, workload.resource(binding.role), data.getImage(binding.image), binding.mip);

@@ -58,7 +58,7 @@ void prepareDataGraphExecution(Execution &execution, const std::vector<TypedBind
     for (const auto &[resource, binding] : mapping) {
         binder.setResourceTiling(session, resource, binding->resource);
     }
-    session.configure();
+    configureSession(session);
     auto bindings = session.createBindingSet();
     for (const auto &[resource, binding] : mapping) {
         binder.bind(bindings, resource, *binding);

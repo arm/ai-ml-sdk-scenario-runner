@@ -64,7 +64,7 @@ TEST(WorkloadSourceCompiler, ExecutionConfiguresSourceThroughSrCallback) {
                                           }
                                           return wl::Workload::fromComputeShader(description);
                                       }};
-        EXPECT_NO_THROW(execution.session().configure());
+        EXPECT_EQ(execution.session().configure(), wl::Status::Success);
     }
 }
 
