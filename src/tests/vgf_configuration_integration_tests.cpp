@@ -126,6 +126,28 @@ void addPushData(DataManager &resources, TempFolder &folder, RawDataId id, int32
     resources.createRawData(id, RawDataInfo{"push", path});
 }
 
+TEST(VgfConfigurationIntegration, ReportsRejectedShaderSubstitutionDuringBinding) {
+    TempFolder folder("vgf_invalid_substitution");
+    VgfInfo info;
+    info.src = makeVgf(folder);
+    Context context{ScenarioOptions{}, detail::DeviceRequirements{}};
+    auto execution = workload::Execution::fromVgf(std::make_shared<workload::Runtime>(context), info.src);
+    detail::ScenarioBuildData buildData;
+    auto shader = replacementShader();
+    shader.entry.clear();
+    DispatchVgfData dispatch{buildData.resources.addVgf(std::move(info))};
+    dispatch.shaderSubstitutions = {{buildData.resources.addShader(std::move(shader)), "second"}};
+    buildData.commands.emplace_back(dispatch);
+    const auto prepared = prepareScenario(buildData, {});
+
+    try {
+        workload::configureVgfExecutables(*execution, prepared.vgfShaders.at(0));
+        FAIL() << "Expected an empty replacement entry point to be rejected";
+    } catch (const std::runtime_error &error) {
+        EXPECT_EQ(std::string(error.what()).find("bindModule"), 0u);
+    }
+}
+
 TEST(VgfConfigurationIntegration, RecordsSourceAndSubstitutionWithPerTargetData) {
     TempFolder folder("vgf_configuration");
     const auto source = makeVgf(folder);
